@@ -472,3 +472,19 @@ def test_wide_field_aligns_tickers_on_the_union_of_sessions():
     wide = wide_field({"A": a, "B": b}, "Close")
     assert list(wide.index.strftime("%d")) == ["01", "02", "03"]
     assert np.isnan(wide.loc["2024-01-02", "A"])
+
+
+def test_pick_tilts_show_the_picks_feature_percentiles(dataset):
+    from stock_analysis.ai.cross_sectional.report import pick_tilts
+
+    provider = PooledModelScoreProvider(dataset, _config(objective="lambdarank"))
+    for position in range(400, 450):
+        provider.scores_on(dataset.calendar[position])
+
+    tilts = pick_tilts(provider, top_k=4)
+
+    assert set(tilts.index) == {"vol_63", "beta_126", "mom_12_1", "dist_52w_high"}
+    assert tilts.dropna().between(0, 1).all()
+    # The planted signal is momentum: the picks lean towards recent winners
+    assert tilts["mom_12_1"] > 0.5 or tilts["dist_52w_high"] > 0.5
+    assert "### What the picks look like" in "\n".join(pooled_report_sections(provider))

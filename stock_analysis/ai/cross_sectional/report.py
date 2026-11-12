@@ -80,6 +80,31 @@ def yearly_rank_ic(predictions: pd.DataFrame, top_k: int) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+TILT_FEATURES = ("vol_63", "beta_126", "mom_12_1", "dist_52w_high")
+
+
+def pick_tilts(
+    provider: PooledModelScoreProvider, top_k: int, features=TILT_FEATURES
+) -> pd.Series:
+    """Mean within-date percentile (0-1, 0.5 = typical) of selected ranked features
+    over every day's `top_k` best-scored names.
+
+    Tells a stock-picking edge from a style bet: picks that sit at the 0.9th
+    percentile of volatility are mostly a bet on high-volatility stocks, which
+    a cheap screen would also make.
+    """
+    dataset = provider.dataset
+    names = [name for name in features if name in dataset.features]
+    if not provider.history or not names:
+        return pd.Series(dtype=float)
+    scores = pd.concat(provider.history, names=["date", "ticker"])["score"]
+    dates = scores.index.get_level_values("date").to_numpy()
+    picks = scores.index[top_k_picks(scores.to_numpy(), dates, top_k)]
+    columns = [dataset.features.index(name) for name in names]
+    values = pd.DataFrame(dataset.X[:, columns], index=dataset.index, columns=names)
+    return values.reindex(picks).mean()
+
+
 def _mean(values: list) -> float | None:
     values = [v for v in values if v is not None and not pd.isna(v)]
     return float(np.mean(values)) if values else None
@@ -150,6 +175,21 @@ def pooled_report_sections(provider: PooledModelScoreProvider) -> list[str]:
             f"| {row.year} | {row.days} | {_fmt(row.rank_ic)} | {_fmt(row.t_stat, '.1f')} | "
             f"{_fmt(row.top_k_rel_return, '.2%')} |"
         )
+
+    tilts = pick_tilts(provider, config.top_k)
+    if not tilts.empty:
+        lines += [
+            "",
+            "### What the picks look like",
+            "",
+            f"Mean percentile of each feature among the day's members, over every day's "
+            f"{config.top_k} best-scored names (50 % = typical; far from it means the "
+            f"picks are largely a style bet).",
+            "",
+            "| Feature | Picks' mean percentile |",
+            "|---|---:|",
+            *[f"| {name} | {value:.0%} |" for name, value in tilts.items()],
+        ]
 
     validations = [fit.validation for fit in provider.fits if fit.validation]
     if config.is_ranker:

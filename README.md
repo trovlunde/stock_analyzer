@@ -185,6 +185,14 @@ uv run stock-analysis-evaluate backtest --config config/research-pooled.yaml \
   --no-kill-switch
 ```
 
+**Learning to rank:** `--set pooled_objective=lambdarank` swaps the classifier for a LightGBM ranker. Each date is one query; the target is the stock's forward-return quantile within that date (`pooled_relevance_grades`, 5 by default), and the model is trained to get the order right, weighting the top of the list most. The features, label horizon, purge and retraining schedule are the same as for the classifier. Ranker scores only mean something as an order within a date. That means no calibration and no entry threshold: the top `pooled_top_k` names are always bought. A validation fold only adds a rank-IC line to the report, so `pooled_validation_sessions=0` lets the model train on the most recent year as well. `pooled_lgbm_params` overrides LightGBM settings (for example `--set "pooled_lgbm_params={lambdarank_truncation_level: 30}"`).
+
+```bash
+uv run stock-analysis-evaluate backtest --config config/research-pooled.yaml \
+  --universe sp500 --period max --start 2007-03-01 --end 2016-11-09 --no-kill-switch \
+  --set pooled_objective=lambdarank --set pooled_horizon=20 --set pooled_validation_sessions=0
+```
+
 `--no-kill-switch` matters for long research runs: in a backtest a tripped kill switch blocks new BUYs for the rest of the run (in production someone clears it), so one bad day — 9 March 2020 in this run — can leave the strategy in cash for years and say nothing about the signal.
 
 Retraining on a schedule: `retrain-pooled` trains a new model on data up to today and saves it only if it ranks the latest validation year at least as well as the saved one (`--force` overrides). Nothing in the daily job uses the saved model yet. Scheduling examples (cron, Task Scheduler, Docker) are in `stock_analysis/cli/retrain.py`.
