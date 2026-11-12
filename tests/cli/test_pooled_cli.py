@@ -234,3 +234,27 @@ def test_price_cache_serves_the_second_load_and_remembers_missing_tickers():
     assert provider.requested == ["T00", "NODATA"]  # nothing downloaded the second time
     assert cache.store[price_cache_key("NODATA", "5y")].empty
     assert second["T00"].index.tz is None
+
+
+def test_feature_rank_screen_holds_the_top_names_by_one_feature(config_path, tmp_path):
+    args = build_parser().parse_args(
+        [
+            "backtest",
+            "--config", str(config_path),
+            "--universe", "sp500",
+            "--start", "2017-03-01",
+            "--benchmark", "",
+            "--no-log",
+            "--strategies", "feature_rank",
+            "--set", "rank_feature=vol_63",
+            "--set", "pooled_top_k=3",
+            "--set", "pooled_horizon=5",
+        ]
+    )
+
+    report = run_backtest_command(args, UniverseProvider(), membership=_membership())
+
+    assert "## Feature screen (feature_rank: vol_63)" in report
+    assert "Rank IC against the 5-session relative return" in report
+    trades = next(line for line in report.splitlines() if line.startswith("| Trades"))
+    assert int(trades.split("|")[2]) > 0

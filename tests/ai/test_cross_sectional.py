@@ -488,3 +488,19 @@ def test_pick_tilts_show_the_picks_feature_percentiles(dataset):
     # The planted signal is momentum: the picks lean towards recent winners
     assert tilts["mom_12_1"] > 0.5 or tilts["dist_52w_high"] > 0.5
     assert "### What the picks look like" in "\n".join(pooled_report_sections(provider))
+
+
+def test_feature_score_provider_ranks_by_one_feature(dataset):
+    from stock_analysis.ai.cross_sectional.screen import FeatureScoreProvider
+
+    session = dataset.calendar[300]
+    rows = dataset.rows(300, 300)
+    column = dataset.features.index("vol_63")
+
+    high = FeatureScoreProvider(dataset, "vol_63").scores_on(session)
+    low = FeatureScoreProvider(dataset, "vol_63", ascending=True).scores_on(session)
+
+    np.testing.assert_allclose(high.to_numpy(), dataset.X[rows, column])
+    assert high.idxmax() == low.idxmin()
+    with pytest.raises(ValueError):
+        FeatureScoreProvider(dataset, "nope")

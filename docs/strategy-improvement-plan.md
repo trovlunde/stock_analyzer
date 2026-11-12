@@ -206,7 +206,7 @@ Ordered by expected value for a hobby-scale, daily-bar, free-data setup. Each is
 
 | Approach | What it is | Why it fits here | Caveat |
 |---|---|---|---|
-| **Cross-sectional learning-to-rank** | LightGBM `lambdarank` ranking stocks per date; trade top-k | Natural next step from the pooled model; directly optimises the thing we trade | Needs a universe of 100+ names |
+| ~~**Cross-sectional learning-to-rank**~~ | LightGBM `lambdarank` ranking stocks per date; trade top-k | Spiked 2026-11-12, see below: a volatility bet, not adopted | Needs a universe of 100+ names |
 | **Meta-labeling** | Keep a simple primary signal (trend/QVM); a second model predicts whether *that signal's* trade will pay off and sizes accordingly | Reuses existing signals; easier problem than raw direction | Needs enough primary-signal trades to train on |
 | **Regime detection** | Hidden Markov model or simple vol/trend states to scale exposure | statsmodels already present in `diagnostics/`; improves drawdown more than return | Keep it to 2–3 states; easy to over-fit |
 | **Post-earnings drift and revisions** | Earnings surprise, guidance and estimate-revision signals | Well-documented anomaly; EDGAR 8-K dates are free | Consensus-estimate history is limited on free sources |
@@ -216,6 +216,25 @@ Ordered by expected value for a hobby-scale, daily-bar, free-data setup. Each is
 | **Conformal prediction** | Distribution-free prediction intervals; trade only when the interval excludes zero | Principled replacement for the hand-set confidence threshold | Coverage guarantees weaken under regime shift |
 | **Time-series foundation models** | Pretrained forecasters (Chronos, TimesFM, etc.) zero-shot on returns or volatility | Low effort to benchmark | Evidence for return forecasting is weak; volatility forecasting is the more promising use |
 | **Oslo Børs factor strategies** | Run QVM/momentum on Norwegian equities | Titlon provides academic-quality Norwegian price and factor data; `oslo_tickers.py` exists | Liquidity and spreads are much worse than US large-cap |
+
+**Learning-to-rank spike (2026-11-12).** `--set pooled_objective=lambdarank` trains an `LGBMRanker` on the pooled model's features, with each date as one query and five forward-return quantile grades as relevance. It has no calibration and no threshold. As a control, `--strategies feature_rank --set rank_feature=vol_63` holds the ten most volatile members with no model. All runs use the full S&P 500 history (884 all-time members, 64–82 % with Yahoo prices), 2007-03-01 to 2016-11-09, 20-session horizon, top 10, `--no-kill-switch`:
+
+| | Classifier | LTR | LTR, exit rank 30 | Screen: top 10 by `vol_63` | Buy & hold (members) | SPY |
+|---|---:|---:|---:|---:|---:|---:|
+| CAGR | 9.62 % | 19.55 % | 17.39 % | 18.21 % | 8.40 % | 6.76 % |
+| Volatility | 21.62 % | 25.61 % | 28.96 % | 34.43 % | 21.69 % | 21.08 % |
+| Sharpe | 0.53 | 0.82 | 0.70 | 0.66 | 0.48 | 0.42 |
+| Max drawdown | −48.56 % | −51.00 % | −58.45 % | −47.93 % | −54.16 % | −55.19 % |
+| Turnover / cost drag | 19.8×/yr / 16.3 % | 29.2×/yr / 42.3 % | 21.8×/yr / 26.9 % | 3.8×/yr / 5.6 % | — | — |
+| Rank IC (20 sessions, all days) | −0.007 | −0.012 | −0.014 | −0.000 | — | — |
+| Resamples where Sharpe beats members buy & hold | 59 % | 95 % | 87 % | 75 % | — | — |
+
+Probability of backtest overfitting over the four: 40 %.
+
+- **The ranker is not picking stocks. It is betting on volatility.** Its overall rank IC is negative: below zero in 2007, 2008, 2011 and 2012, and above zero in 2009, 2010 and 2016, the high-beta rebound years. Its picks sit at the 87th percentile of 63-day volatility among the day's members (the new "What the picks look like" report section). Volatility and beta are its top features.
+- **A one-line screen does most of the same.** Holding the ten most volatile members earns 18 % a year with a seventh of the ranker's trading cost. The ranker's higher Sharpe comes from lower volatility than the raw screen, not from better picks: the screen's top 10 beat the universe by 1.9 % per 20 sessions, the ranker's by 1.3 %.
+- **Survivorship flatters exactly this bet.** About a third of the 2007 members have no Yahoo prices, and those are mostly companies that were later delisted, which is where volatile losers end up (O6). A high-volatility tilt on the survivors looks better than it was.
+- Not adopted, and not run on 2016–2026: there is no winner to confirm. Next, if this line is continued: neutralise the target so a style tilt cannot win. One option is to grade forward returns divided by each stock's volatility. Another is to rank within volatility buckets. Then judge on rank IC first and backtest returns second.
 
 ### Explicitly not recommended
 
@@ -262,7 +281,7 @@ Status on 2026-11-12: Phases 0–2 are done; every checkbox in section 3 is tick
 | O2 | Run `qvm` in the backtester on a historical S&P 500 sample, with `EDGAR_IDENTITY="Name email"` set. Same protocol: compare variants on 2007–2016, final check on 2016–2026. | Medium (mostly download time) | Needs the owner's SEC contact identity |
 | O3 | Review the two paper portfolios after six and twelve months against SPY and their own universes, using the benchmark section of the daily report. This is the only test period nothing has been tuned on. | Small, recurring | From 2026-11 |
 | O4 | Decide whether to keep the no-trade band (`trend_entry_threshold: 0.02`, `trend_exit_threshold: -0.02`) in the ETF config: half the trades and cost for the same result on 2007–2016. Not yet run on 2016–2026. | Small | |
-| O5 | Pooled model follow-ups, only if Phase 3 learning-to-rank does not replace it: a longer label horizon (20–60 sessions), a larger universe (the full index, not a 150-name sample), triple-barrier labels. The model is calibrated but its ranking edge (rank IC 0.013) does not survive costs. | Medium | `retrain-pooled` exists, but nothing reads the saved model |
+| O5 | Pooled model follow-ups. The learning-to-rank spike (Phase 3, 2026-11-12) did not replace the classifier: on the full index with a 20-session horizon, both have a rank IC at or below zero, and the ranker's return is a volatility tilt that a one-feature screen matches. What is left: a volatility-neutral target (forward return divided by volatility, or ranks within volatility buckets), and triple-barrier labels. The model is calibrated but has shown no ranking edge that survives costs. | Medium | `retrain-pooled` exists, but nothing reads the saved model |
 | O6 | Price history for delisted companies. Yahoo has none for about a third of past S&P 500 members, so survivorship bias remains before 2017 (61–71 % coverage). Needs another data source. | Medium | Data source to be found |
 
 After these: the Phase 3 spikes, starting with learning-to-rank (it builds directly on the pooled model's features, labels and historical universe) and meta-labeling on top of `trend_state`.

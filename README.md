@@ -173,6 +173,7 @@ uv run stock-analysis-evaluate backtest --config config/portfolio-etf-trend.yaml
 | `ml_walk_forward` | Per-ticker movement classifier, retrained every `--retrain-every` sessions on past bars only |
 | `ensemble_walk_forward` | Same, with the ensemble classifier |
 | `ml_pooled` | One LightGBM model for the whole universe (see below) |
+| `feature_rank` | Control for `ml_pooled`: holds the `pooled_top_k` members ranked highest on one feature of the pooled panel (`rank_feature`, default `vol_63`; `rank_ascending: true` for lowest first). No model. If it matches the model, the model is a style bet |
 | `qvm` | Monthly quality/value/momentum ranking on point-in-time fundamentals (see below) |
 
 **Historical index members:** `--universe sp500` trades the S&P 500 as it was on each date, rebuilt from the Wikipedia change log, so companies that were later removed or delisted take part while they were members. `--universe-sample N` draws N tickers at random from all members ever (not today's members), so a smaller test universe is not picked with hindsight. Price history is cached for a day; `--no-price-cache` skips the cache. The report lists how many members per year had price data — Yahoo has nothing for many delisted names, so some survivorship bias remains.

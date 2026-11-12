@@ -103,6 +103,70 @@ POOLED_ML = "ml_pooled"
 POOLED_CONTEXT_TICKERS = ("SPY", "^VIX", "^TNX")
 
 
+def _pooled_dataset(context: StrategyBuildContext, horizon: int, history_sessions: int):
+    """Feature panel and labels for the backtest universe, starting
+    `history_sessions` before the first decision (rows older than that are
+    never used)."""
+    from stock_analysis.ai.cross_sectional import build_pooled_dataset
+
+    series = load_price_data(
+        list(POOLED_CONTEXT_TICKERS), context.provider, period=context.args.period
+    )
+    sectors = dict(context.extras.get("sectors") or {})
+    sectors.update({p.ticker: p.sector for p in context.settings.positions if p.sector})
+    start = None
+    if context.args.start:
+        calendar_days = int(history_sessions * 365 / 252 * 1.05) + 60
+        start = pd.Timestamp(context.args.start) - pd.Timedelta(days=calendar_days)
+    return build_pooled_dataset(
+        context.price_data,
+        market=series.get("SPY"),
+        context={name: frame for name, frame in series.items() if name != "SPY"},
+        sectors=sectors or None,
+        membership=context.extras.get("membership"),
+        horizon=horizon,
+        start=start,
+    )
+
+
+FEATURE_RANK = "feature_rank"
+
+
+def _build_feature_rank(context: StrategyBuildContext) -> SignalStrategy:
+    """Control for `ml_pooled`: hold the names ranked best on one feature of the
+    pooled feature panel, no model. If a screen on `vol_63` matches the model,
+    the model is a volatility bet, not stock picking.
+
+    Parameters: `rank_feature` (`vol_63`), `rank_ascending` (false: highest
+    first), `pooled_top_k` (10), `pooled_exit_rank` (2 x top_k),
+    `pooled_horizon` (10; only for the report's rank IC).
+    """
+    from stock_analysis.ai.cross_sectional.screen import (
+        FeatureScoreProvider,
+        feature_screen_report,
+    )
+    from stock_analysis.trading.signals.ranked import RankedUniverseStrategy
+
+    params = context.settings.defaults
+    top_k = int(params.get("pooled_top_k", 10))
+    horizon = int(params.get("pooled_horizon", 10))
+    dataset = _pooled_dataset(context, horizon, history_sessions=0)
+    provider = FeatureScoreProvider(
+        dataset,
+        str(params.get("rank_feature", "vol_63")),
+        ascending=bool(params.get("rank_ascending", False)),
+    )
+    context.extras.setdefault("report_sections", []).append(
+        lambda: feature_screen_report(provider, top_k, horizon)
+    )
+    return RankedUniverseStrategy(
+        provider, top_k=top_k, exit_rank=int(params.get("pooled_exit_rank", 2 * top_k))
+    )
+
+
+register_backtest_strategy(FEATURE_RANK, _build_feature_rank)
+
+
 def _build_ml_pooled(context: StrategyBuildContext) -> SignalStrategy:
     """One LightGBM model for the whole universe, retrained as history unfolds.
 
@@ -118,7 +182,6 @@ def _build_ml_pooled(context: StrategyBuildContext) -> SignalStrategy:
     from stock_analysis.ai.cross_sectional import (
         PooledConfig,
         PooledModelScoreProvider,
-        build_pooled_dataset,
     )
     from stock_analysis.ai.cross_sectional.report import pooled_report_sections
     from stock_analysis.trading.cost_models import build_cost_model
@@ -149,25 +212,7 @@ def _build_ml_pooled(context: StrategyBuildContext) -> SignalStrategy:
         lgbm_params=dict(params.get("pooled_lgbm_params") or {}),
     )
 
-    series = load_price_data(
-        list(POOLED_CONTEXT_TICKERS), context.provider, period=context.args.period
-    )
-    sectors = dict(context.extras.get("sectors") or {})
-    sectors.update({p.ticker: p.sector for p in settings.positions if p.sector})
-    start = None
-    if context.args.start:
-        # Rows older than one training window before the first decision are never used
-        calendar_days = int(config.train_sessions * 365 / 252 * 1.05) + 60
-        start = pd.Timestamp(context.args.start) - pd.Timedelta(days=calendar_days)
-    dataset = build_pooled_dataset(
-        context.price_data,
-        market=series.get("SPY"),
-        context={name: frame for name, frame in series.items() if name != "SPY"},
-        sectors=sectors or None,
-        membership=context.extras.get("membership"),
-        horizon=config.horizon,
-        start=start,
-    )
+    dataset = _pooled_dataset(context, config.horizon, config.train_sessions)
     provider = PooledModelScoreProvider(dataset, config)
     context.extras["pooled_provider"] = provider
     context.extras.setdefault("report_sections", []).append(
