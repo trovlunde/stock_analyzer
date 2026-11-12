@@ -28,6 +28,8 @@ from stock_analysis.ai.cross_sectional.features import (
 from stock_analysis.ai.cross_sectional.model import (
     choose_threshold,
     evaluate_scores,
+    query_sizes,
+    relevance_grades,
     reliability_table,
     top_k_picks,
     training_window,
@@ -333,6 +335,59 @@ def test_model_finds_a_planted_momentum_signal(dataset):
 def test_without_threshold_nothing_is_blocked(dataset):
     fitted = fit_pooled_model(dataset, 600, _config(use_threshold=False))
     assert fitted.threshold == 0.0
+
+
+# --- learning to rank -------------------------------------------------------------
+
+
+def test_relevance_grades_are_quantiles_within_each_date():
+    dates = np.repeat([0, 1], 5)
+    rel_return = np.array([0.05, -0.02, 0.01, 0.03, -0.01, 9, 7, 5, 3, 1.0])
+
+    grades = relevance_grades(rel_return, dates, n_grades=5)
+
+    assert grades.tolist() == [4, 0, 2, 3, 1, 4, 3, 2, 1, 0]
+
+
+def test_query_sizes_need_rows_sorted_by_date():
+    assert query_sizes(np.array([3, 3, 4, 7, 7, 7])).tolist() == [2, 1, 3]
+    with pytest.raises(ValueError):
+        query_sizes(np.array([1, 0]))
+
+
+def test_unknown_objective_is_rejected():
+    with pytest.raises(ValueError, match="objective"):
+        _config(objective="pointwise")
+
+
+def test_ranker_has_raw_scores_and_no_calibration(dataset):
+    config = _config(objective="lambdarank")
+    fitted = fit_pooled_model(dataset, 600, config)
+    X = dataset.X[dataset.rows(600, 600)]
+
+    assert fitted.is_ranker
+    assert fitted.calibrator is None and fitted.threshold == 0.0
+    np.testing.assert_allclose(fitted.score(X), fitted.model.booster_.predict(X))
+    assert np.isnan(fitted.probability(X)).all()
+    assert set(fitted.validation) == {"rank_ic", "top_k_net_return", "dates", "rows"}
+    assert fitted.trained_through == dataset.calendar[600 - config.horizon]
+
+
+def test_ranker_finds_a_planted_momentum_signal(dataset):
+    provider = PooledModelScoreProvider(dataset, _config(objective="lambdarank"))
+    for position in range(400, 690):
+        provider.scores_on(dataset.calendar[position])
+
+    predictions = pd.concat(provider.history, names=["date", "ticker"])
+    realised = pd.Series(dataset.rel_return, index=dataset.index).reindex(predictions.index)
+    ic = predictions["score"].groupby(level="date").corr(realised.groupby(level="date").rank())
+    assert ic.mean() > 0.05
+
+    sections = "\n".join(pooled_report_sections(provider))
+    assert "Learning to rank (LightGBM lambdarank)" in sections
+    assert "### Rank IC per year (walk-forward)" in sections
+    assert "### Validation folds" in sections
+    assert "Calibration" not in sections
 
 
 # --- champion / challenger ------------------------------------------------------

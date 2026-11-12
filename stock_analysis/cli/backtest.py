@@ -110,7 +110,10 @@ def _build_ml_pooled(context: StrategyBuildContext) -> SignalStrategy:
     `pooled_horizon` (10 sessions), `pooled_top_k` (10), `pooled_exit_rank`
     (2 x top_k), `pooled_retrain_every` (63), `pooled_train_years` (5),
     `pooled_validation_sessions` (252), `pooled_use_threshold` (true),
-    `pooled_min_picks` (100), `pooled_min_train_sessions` (252), `pooled_seed` (0).
+    `pooled_min_picks` (100), `pooled_min_train_sessions` (252), `pooled_seed` (0),
+    `pooled_objective` (`binary`, or `lambdarank` for learning to rank),
+    `pooled_relevance_grades` (5, lambdarank only), `pooled_lgbm_params` (a
+    mapping merged over the LightGBM defaults).
     """
     from stock_analysis.ai.cross_sectional import (
         PooledConfig,
@@ -141,6 +144,9 @@ def _build_ml_pooled(context: StrategyBuildContext) -> SignalStrategy:
         use_threshold=bool(params.get("pooled_use_threshold", True)),
         min_picks=int(params.get("pooled_min_picks", 100)),
         seed=int(params.get("pooled_seed", 0)),
+        objective=str(params.get("pooled_objective", "binary")),
+        relevance_grades=int(params.get("pooled_relevance_grades", 5)),
+        lgbm_params=dict(params.get("pooled_lgbm_params") or {}),
     )
 
     series = load_price_data(
@@ -171,8 +177,9 @@ def _build_ml_pooled(context: StrategyBuildContext) -> SignalStrategy:
         provider,
         top_k=top_k,
         exit_rank=int(params.get("pooled_exit_rank", 2 * top_k)),
-        # Scores are calibrated probability minus the validated entry threshold
-        min_score=0.0 if config.use_threshold else None,
+        # Classifier scores are calibrated probability minus the validated entry
+        # threshold; a ranker's scores only order the names of a date
+        min_score=0.0 if config.use_threshold and not config.is_ranker else None,
     )
 
 

@@ -97,12 +97,24 @@ def pooled_report_sections(provider: PooledModelScoreProvider) -> list[str]:
         return lines + ["- The model was never trained (too little history before the run)."]
 
     first, last = provider.fits[0], provider.fits[-1]
+    if config.is_ranker:
+        label_line = (
+            f"- Learning to rank (LightGBM lambdarank): each date is one query, relevance "
+            f"= {config.relevance_grades} quantile grades of the {config.horizon}-session "
+            f"forward return among the date's universe members; one model for all tickers"
+        )
+        held_out = "held out to report validation rank IC; no calibration or threshold"
+    else:
+        label_line = (
+            f"- Label: top quintile of {config.horizon}-session forward return among the "
+            f"date's universe members; one LightGBM model for all tickers"
+        )
+        held_out = "held out for calibration and the threshold"
     lines += [
-        f"- Label: top quintile of {config.horizon}-session forward return among the "
-        f"date's universe members; one LightGBM model for all tickers",
+        label_line,
         f"- {len(provider.fits)} fits, every {config.retrain_every} sessions, on up to "
         f"{config.train_sessions} labelled sessions "
-        f"({config.validation_sessions} of them held out for calibration and the threshold)",
+        f"({config.validation_sessions} of them {held_out})",
         f"- First fit for {first.trained_at.date()} used labels through "
         f"{first.trained_through.date()} ({first.train_rows:,} training rows); last fit for "
         f"{last.trained_at.date()} through {last.trained_through.date()} "
@@ -140,6 +152,18 @@ def pooled_report_sections(provider: PooledModelScoreProvider) -> list[str]:
         )
 
     validations = [fit.validation for fit in provider.fits if fit.validation]
+    if config.is_ranker:
+        if validations:
+            lines += [
+                "",
+                "### Validation folds",
+                "",
+                f"- Rank IC {_fmt(_mean([v['rank_ic'] for v in validations]))}; "
+                f"top-{config.top_k} net relative return per holding period "
+                f"{_fmt(_mean([v['top_k_net_return'] for v in validations]), '.2%')} "
+                f"(mean over {len(validations)} folds)",
+            ]
+        return lines
     lines += ["", "### Calibration and threshold", ""]
     if validations:
         applied = [v for v in validations if v["threshold_applied"]]

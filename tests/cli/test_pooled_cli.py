@@ -124,6 +124,31 @@ def test_pooled_backtest_on_historical_index_members(config_path, tmp_path):
     assert int(trades.split("|")[2]) > 0
 
 
+def test_pooled_backtest_with_learning_to_rank(config_path, tmp_path):
+    args = build_parser().parse_args(
+        [
+            "backtest",
+            "--config", str(config_path),
+            "--universe", "sp500",
+            "--start", "2017-03-01",
+            "--benchmark", "",
+            "--no-log",
+            *POOLED_SETTINGS,
+            "--set", "pooled_objective=lambdarank",
+            "--set", "pooled_relevance_grades=4",
+            "--set", "pooled_lgbm_params={n_estimators: 30, min_child_samples: 20}",
+        ]
+    )
+
+    report = run_backtest_command(args, UniverseProvider(), membership=_membership())
+
+    assert "Learning to rank (LightGBM lambdarank)" in report
+    assert "4 quantile grades" in report
+    trades = next(line for line in report.splitlines() if line.startswith("| Trades"))
+    # Ranker scores have no threshold: the top names are always bought
+    assert int(trades.split("|")[2]) > 0
+
+
 def test_pooled_backtest_never_buys_a_ticker_after_it_left_the_index(config_path, tmp_path, monkeypatch):
     import stock_analysis.backtest.engine as engine_mod
 
