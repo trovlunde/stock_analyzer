@@ -37,6 +37,7 @@ from stock_analysis.trading.market_calendar import (
 from stock_analysis.trading.portfolio_metrics import (
     benchmark_relative_return,
     compute_portfolio_metrics,
+    universe_relative_return,
 )
 from stock_analysis.trading.portfolio_rules import (
     RunContext,
@@ -158,6 +159,35 @@ def _benchmark_comparison(
         return benchmark_relative_return(equity_curve, close, benchmark)
     except Exception:
         logger.exception("Benchmark comparison against %s failed", benchmark)
+        return None
+
+
+def _universe_comparison(
+    equity_curve: list[tuple[str, float]],
+    tickers: list[str],
+    provider: MarketDataProvider,
+) -> dict | None:
+    """Portfolio return against equal-weight buy-and-hold of its own `tickers` since
+    the first recorded session. Reporting only — a ticker without data is left out,
+    and any other failure is logged and the run carries on."""
+    if not tickers or len(equity_curve) < 2:
+        return None
+    try:
+        fetch_from = (date.fromisoformat(equity_curve[0][0]) - timedelta(days=7)).isoformat()
+        closes = {}
+        for ticker in tickers:
+            try:
+                history = provider.get_history(ticker, start=fetch_from)
+            except Exception:
+                logger.warning("No universe benchmark data for %s", ticker, exc_info=True)
+                continue
+            if history is None or history.empty:
+                continue
+            close = history["Close"]
+            closes[ticker] = close.tz_localize(None) if close.index.tz is not None else close
+        return universe_relative_return(equity_curve, closes)
+    except Exception:
+        logger.exception("Universe benchmark comparison failed")
         return None
 
 
@@ -561,6 +591,7 @@ def _run_session(
 
     portfolio_metrics = None
     benchmark_comparison = None
+    universe_comparison = None
     if not dry_run:
         today_str = today.isoformat()
         if not equity_curve_history or equity_curve_history[-1][0] != today_str:
@@ -574,6 +605,7 @@ def _run_session(
             settings.defaults.get("benchmark", DEFAULT_BENCHMARK),
             provider,
         )
+        universe_comparison = _universe_comparison(equity_curve_history, tickers, provider)
 
     report_path = write_daily_report(
         Path("data/reports"),
@@ -586,6 +618,7 @@ def _run_session(
         dry_run=dry_run,
         portfolio_metrics=portfolio_metrics,
         benchmark_comparison=benchmark_comparison,
+        universe_comparison=universe_comparison,
     )
 
     logger.info(

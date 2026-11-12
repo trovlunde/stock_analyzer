@@ -956,6 +956,11 @@ def test_run_daily_report_compares_portfolio_with_benchmark(
     assert "- Portfolio: +25.00%" in report  # 8,000 -> 10,000 cash
     assert "- SPY: +10.00%" in report
     assert "- Difference: +15.00 percentage points" in report
+    # AAPL, the only ticker in the config, is flat
+    assert "## Against buy & hold of its own universe (equal weight)" in report
+    assert "- Tickers: 1 (AAPL)" in report
+    assert "- Universe: +0.00%" in report
+    assert "- Difference: +25.00 percentage points" in report
 
 
 def test_run_daily_benchmark_failure_does_not_fail_the_run(
@@ -978,5 +983,6 @@ def test_run_daily_benchmark_failure_does_not_fail_the_run(
     assert daily.run_daily(config_path, provider=provider, engine=engine) == 0
 
     report = next((tmp_path / "data" / "reports").glob("*.md")).read_text(encoding="utf-8")
-    assert "Against buy & hold" not in report
+    assert "Against buy & hold (SPY)" not in report
+    assert "own universe" in report  # AAPL still came through
     assert _run_statuses(engine) == ["completed", "completed"]

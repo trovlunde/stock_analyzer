@@ -18,6 +18,7 @@ def write_daily_report(
     skipped: str | None = None,
     portfolio_metrics: dict | None = None,
     benchmark_comparison: dict | None = None,
+    universe_comparison: dict | None = None,
 ) -> Path:
     report_dir.mkdir(parents=True, exist_ok=True)
     path = report_dir / f"{session_date.isoformat()}.md"
@@ -90,6 +91,22 @@ def write_daily_report(
                 f"- Portfolio: {benchmark_comparison['portfolio_return']:+.2%}",
                 f"- {benchmark}: {benchmark_comparison['benchmark_return']:+.2%}",
                 f"- Difference: {benchmark_comparison['excess_return'] * 100:+.2f} percentage points",
+                "",
+            ]
+        )
+
+    if universe_comparison is not None:
+        tickers = universe_comparison["tickers"]
+        lines.extend(
+            [
+                "",
+                "## Against buy & hold of its own universe (equal weight)",
+                "",
+                f"- Since: {universe_comparison['since']}",
+                f"- Tickers: {len(tickers)} ({', '.join(tickers)})",
+                f"- Portfolio: {universe_comparison['portfolio_return']:+.2%}",
+                f"- Universe: {universe_comparison['universe_return']:+.2%}",
+                f"- Difference: {universe_comparison['excess_return'] * 100:+.2f} percentage points",
                 "",
             ]
         )

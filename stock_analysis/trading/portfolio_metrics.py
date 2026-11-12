@@ -36,6 +36,48 @@ def benchmark_relative_return(
     }
 
 
+def universe_relative_return(
+    equity_curve: list[tuple[str, float]],
+    closes: dict[str, pd.Series],
+) -> dict | None:
+    """Portfolio return against equal-weight buy-and-hold of its own tickers.
+
+    The fair yardstick for a portfolio that picks from a fixed universe: the same
+    money spread evenly over every ticker on the first recorded session and never
+    rebalanced. `closes` is {ticker: daily close with a tz-naive index}; each end
+    is priced at the last close on or before that date. Tickers without a price on
+    the first date are left out. None with fewer than two points or no ticker left.
+    """
+    if len(equity_curve) < 2:
+        return None
+    (start_date, start_value), (end_date, end_value) = equity_curve[0], equity_curve[-1]
+    if start_value <= 0:
+        return None
+
+    ticker_returns = {}
+    for ticker, close in closes.items():
+        if close is None or close.empty:
+            continue
+        close = close.dropna().sort_index()
+        start_close = close.asof(pd.Timestamp(start_date))
+        end_close = close.asof(pd.Timestamp(end_date))
+        if pd.isna(start_close) or pd.isna(end_close) or start_close <= 0:
+            continue
+        ticker_returns[ticker] = float(end_close / start_close) - 1
+    if not ticker_returns:
+        return None
+
+    portfolio_return = end_value / start_value - 1
+    universe_return = float(np.mean(list(ticker_returns.values())))
+    return {
+        "since": start_date,
+        "tickers": sorted(ticker_returns),
+        "portfolio_return": portfolio_return,
+        "universe_return": universe_return,
+        "excess_return": portfolio_return - universe_return,
+    }
+
+
 def compute_portfolio_metrics(
     returns: pd.Series,
     *,

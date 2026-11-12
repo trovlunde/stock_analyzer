@@ -97,3 +97,31 @@ def test_benchmark_relative_return_needs_two_points_and_a_starting_price():
     early = [("2023-12-01", 10_000.0), ("2024-01-05", 10_500.0)]
     assert benchmark_relative_return(early, close, "SPY") is None
     assert benchmark_relative_return(early, pd.Series(dtype=float), "SPY") is None
+
+
+def test_universe_relative_return_is_equal_weight_buy_and_hold():
+    from stock_analysis.trading.portfolio_metrics import universe_relative_return
+
+    index = pd.to_datetime(["2024-01-02", "2024-01-03", "2024-01-05"])
+    closes = {
+        "UP": pd.Series([100.0, 105.0, 120.0], index=index),  # +20 %
+        "DOWN": pd.Series([50.0, 48.0, 45.0], index=index),  # -10 %
+        "LATE": pd.Series([10.0], index=index[-1:]),  # no price on the first date
+        "EMPTY": pd.Series(dtype=float),
+    }
+    curve = [("2024-01-02", 10_000.0), ("2024-01-05", 10_300.0)]
+
+    result = universe_relative_return(curve, closes)
+
+    assert result["tickers"] == ["DOWN", "UP"]
+    assert result["universe_return"] == pytest.approx(0.05)
+    assert result["portfolio_return"] == pytest.approx(0.03)
+    assert result["excess_return"] == pytest.approx(-0.02)
+
+
+def test_universe_relative_return_needs_two_points_and_a_priced_ticker():
+    from stock_analysis.trading.portfolio_metrics import universe_relative_return
+
+    curve = [("2024-01-02", 10_000.0), ("2024-01-05", 10_300.0)]
+    assert universe_relative_return(curve[:1], {"SPY": _benchmark_close()}) is None
+    assert universe_relative_return(curve, {}) is None

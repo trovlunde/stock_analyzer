@@ -81,3 +81,19 @@ def test_write_daily_report_shows_return_against_benchmark(tmp_path):
 def test_write_daily_report_without_benchmark_has_no_benchmark_section(tmp_path):
     path = write_daily_report(**_base_kwargs(tmp_path))
     assert "Against buy & hold" not in path.read_text(encoding="utf-8")
+
+
+def test_write_daily_report_shows_return_against_its_own_universe(tmp_path):
+    comparison = {
+        "since": "2024-01-02",
+        "tickers": ["QQQ", "SPY"],
+        "portfolio_return": 0.031,
+        "universe_return": 0.05,
+        "excess_return": -0.019,
+    }
+    path = write_daily_report(**_base_kwargs(tmp_path), universe_comparison=comparison)
+    content = path.read_text(encoding="utf-8")
+    assert "## Against buy & hold of its own universe (equal weight)" in content
+    assert "- Tickers: 2 (QQQ, SPY)" in content
+    assert "- Universe: +5.00%" in content
+    assert "- Difference: -1.90 percentage points" in content

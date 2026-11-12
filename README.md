@@ -308,7 +308,7 @@ uv run stock-analysis-risk clear --reason "why it is safe to resume"
 
 **Outputs:**
 - State: `data/stock_analysis.db` (`paper_*` tables)
-- Report: `data/reports/YYYY-MM-DD.md` — includes the portfolio's return since its first session next to buy-and-hold of SPY (change the ticker with `defaults.benchmark` in the config; an empty value turns it off)
+- Report: `data/reports/YYYY-MM-DD.md` — includes the portfolio's return since its first session next to buy-and-hold of SPY (change the ticker with `defaults.benchmark` in the config; an empty value turns it off), and next to equal-weight buy-and-hold of the portfolio's own enabled tickers from that session — the fair yardstick for a portfolio that picks from a fixed universe
 
 **Add strategies later:** implement `SignalStrategy` in `stock_analysis/trading/signals/` and register in `registry.py`.
 
