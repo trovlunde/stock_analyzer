@@ -18,6 +18,7 @@ _ROWS = [
     ("Hit rate", "hit_rate", "pct"),
     ("Turnover (x/yr)", "annual_turnover", "num"),
     ("Cost drag", "cost_drag", "pct"),
+    ("Interest on cash", "cash_interest", "pct"),
     ("Avg exposure", "avg_exposure", "pct"),
 ]
 

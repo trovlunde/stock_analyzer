@@ -54,6 +54,9 @@ class UniverseProvider:
         self.requested.append(ticker)
         if ticker == "NODATA":
             return pd.DataFrame()
+        if ticker == "^IRX":  # a yield in percent, not a price
+            index = SESSIONS.tz_localize("America/New_York")
+            return pd.DataFrame({"Close": 2.0}, index=index)
         seed = sum(ord(c) for c in ticker)
         rng = np.random.default_rng(seed)
         close = 50 * np.exp(np.cumsum(rng.normal(0.0003, 0.015, len(SESSIONS))))

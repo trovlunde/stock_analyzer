@@ -10,11 +10,17 @@ from typing import Callable
 import pandas as pd
 import yaml
 
-from stock_analysis.backtest.benchmarks import buy_and_hold_equity, load_price_data
-from stock_analysis.backtest.engine import run_backtest
+from stock_analysis.backtest.benchmarks import (
+    CASH_YIELD_TICKER,
+    buy_and_hold_equity,
+    cash_returns_for,
+    load_price_data,
+)
+from stock_analysis.backtest.engine import DATA_ENDED_REASON, run_backtest
 from stock_analysis.backtest.metrics import (
     daily_sharpe,
     deflated_sharpe_ratio,
+    excess_returns,
     paired_block_bootstrap,
     performance_metrics,
     probability_of_backtest_overfitting,
@@ -43,6 +49,9 @@ from stock_analysis.trading.sizing import SIZING_MODES
 WALK_FORWARD_ML = "ml_walk_forward"
 WALK_FORWARD_ENSEMBLE = "ensemble_walk_forward"
 SAVED_MODEL_ML = "ml_movement"
+# Raised when a change to the engine or metrics makes logged runs incomparable.
+# 2: interest on cash, Sharpe on excess returns, payout when price data ends
+ENGINE_VERSION = 2
 
 
 @dataclasses.dataclass
@@ -440,6 +449,17 @@ def run_backtest_command(
         if market_data is None:
             raise SystemExit(f"No price data for the regime filter ticker {regime_ticker}")
 
+    yield_data = load_price_data([CASH_YIELD_TICKER], provider, period=args.period).get(
+        CASH_YIELD_TICKER
+    )
+    risk_free = None
+    if yield_data is not None:
+        calendar = pd.DatetimeIndex([])
+        for df in price_data.values():
+            calendar = calendar.union(df.index)
+        risk_free = cash_returns_for(yield_data["Close"], calendar)
+    cash_returns = None if args.no_cash_interest else risk_free
+
     result = run_backtest(
         settings,
         price_data,
@@ -448,35 +468,52 @@ def run_backtest_command(
         resolve_strategy=resolve_strategy,
         apply_kill_switch=not args.no_kill_switch,
         market_data=market_data,
+        cash_returns=cash_returns,
+        delisting_return=args.delisting_return,
     )
     sessions = result.equity.index
     initial_cash = result.initial_cash
 
     columns = {
-        "Strategy": {**performance_metrics(result.equity), **trade_statistics(result)},
+        "Strategy": {**performance_metrics(result.equity, risk_free), **trade_statistics(result)},
     }
     universe_equity = buy_and_hold_equity(
-        build_context.extras.get("benchmark_universe", price_data), sessions, initial_cash
+        build_context.extras.get("benchmark_universe", price_data),
+        sessions,
+        initial_cash,
+        cash_returns=cash_returns,
+        delisting_return=args.delisting_return,
     )
-    columns["Buy & hold (universe)"] = performance_metrics(universe_equity)
+    columns["Buy & hold (universe)"] = performance_metrics(universe_equity, risk_free)
     equity_curves = {"Strategy": result.equity, "Buy & hold (universe)": universe_equity}
     if args.benchmark:
         benchmark_data = load_price_data([args.benchmark], provider, period=args.period)
         if benchmark_data:
             benchmark_equity = buy_and_hold_equity(benchmark_data, sessions, initial_cash)
-            columns[f"Buy & hold ({args.benchmark})"] = performance_metrics(benchmark_equity)
+            columns[f"Buy & hold ({args.benchmark})"] = performance_metrics(
+                benchmark_equity, risk_free
+            )
             equity_curves[f"Buy & hold ({args.benchmark})"] = benchmark_equity
 
-    strategy_returns = result.equity.pct_change().dropna()
+    # Everything below judges returns above the risk-free rate
+    strategy_returns = excess_returns(result.equity, risk_free)
     bootstrap = paired_block_bootstrap(
-        strategy_returns, universe_equity.pct_change().dropna()
+        strategy_returns, excess_returns(universe_equity, risk_free)
     )
 
     experiment = "|".join(
         [",".join(sorted(price_data)), args.start or "", args.end or "", args.period]
     )
+    # Only non-default simulation options, so a rerun of a configuration logged
+    # before they existed replaces it instead of counting as another try
+    simulation = {}
+    if args.no_cash_interest:
+        simulation["cash_interest"] = False
+    if args.delisting_return:
+        simulation["delisting_return"] = args.delisting_return
     config_key = json.dumps(
         {
+            **simulation,
             "strategies": strategies,
             "defaults": settings.defaults,
             "costs": settings.costs,
@@ -502,6 +539,7 @@ def run_backtest_command(
                 "timestamp": datetime.now(timezone.utc).isoformat(),
                 "experiment": experiment,
                 "config_key": config_key,
+                "engine_version": ENGINE_VERSION,
                 "daily_sharpe": sharpe,
                 "sharpe": columns["Strategy"]["sharpe"],
                 "total_return": columns["Strategy"]["total_return"],
@@ -532,6 +570,14 @@ def run_backtest_command(
     trial_returns[config_key] = list(strategy_returns)
     overfitting = probability_of_backtest_overfitting(list(trial_returns.values()))
 
+    # A configuration's latest run is the one that counts above
+    trial_versions = {
+        run["config_key"]: run.get("engine_version", 1) for run in earlier_runs
+    }
+    trial_versions[config_key] = ENGINE_VERSION
+    outdated = sum(version != ENGINE_VERSION for version in trial_versions.values())
+    ended = sum(trade.reason == DATA_ENDED_REASON for trade in result.trades)
+
     lines = [
         f"# Backtest — {', '.join(strategies)}",
         "",
@@ -540,6 +586,22 @@ def run_backtest_command(
         f"- Initial cash: ${initial_cash:,.0f}",
         "- Fills at next session's Open; costs from the portfolio config",
     ]
+    if risk_free is None:
+        lines.append(
+            f"- No {CASH_YIELD_TICKER} data: cash earns nothing and Sharpe uses a "
+            f"risk-free rate of zero"
+        )
+    elif args.no_cash_interest:
+        lines.append("- Cash earns nothing; Sharpe and Sortino are above the 13-week T-bill rate")
+    else:
+        lines.append(
+            "- Cash earns the 13-week T-bill rate; Sharpe and Sortino are above that rate"
+        )
+    if ended:
+        lines.append(
+            f"- Holdings paid out because their price data ended: {ended} "
+            f"(last Close {args.delisting_return:+.0%})"
+        )
     if missing:
         lines.append(f"- No data (left out): {', '.join(missing)}")
     if result.kill_switch_tripped_on is not None:
@@ -593,6 +655,12 @@ def run_backtest_command(
         lines.append(
             "- Probability of backtest overfitting: needs at least two different "
             "configurations logged over the same sessions"
+        )
+
+    if outdated:
+        lines.append(
+            f"- {outdated} of these configurations were logged by an older version of the "
+            f"backtester; rerun them before comparing"
         )
 
     lines += _report_sections(build_context.extras)
@@ -680,6 +748,19 @@ def add_backtest_parser(subparsers) -> None:
     parser.add_argument(
         "--retrain-every", type=int, default=63,
         help=f"Sessions between retrains for '{WALK_FORWARD_ML}' and '{WALK_FORWARD_ENSEMBLE}'",
+    )
+    parser.add_argument(
+        "--no-cash-interest",
+        action="store_true",
+        help="Idle cash earns nothing, as in the paper portfolio (default: 13-week T-bill rate)",
+    )
+    parser.add_argument(
+        "--delisting-return",
+        type=float,
+        default=0.0,
+        metavar="R",
+        help="Extra return, -1 to 0, on a holding whose price data ends (default 0: paid out "
+        "at the last Close). Try -0.3 to see how much a result depends on it",
     )
     parser.add_argument(
         "--no-kill-switch", action="store_true",

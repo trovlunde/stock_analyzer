@@ -13,6 +13,7 @@ from typing import Callable
 
 import pandas as pd
 
+from stock_analysis.backtest.benchmarks import data_end_dates
 from stock_analysis.storage.portfolio_store import PortfolioState
 from stock_analysis.trading.config import (
     PortfolioSettings,
@@ -44,6 +45,8 @@ from stock_analysis.trading.signals import (
     get_signal_strategy,
 )
 
+DATA_ENDED_REASON = "price data ended"
+
 StrategyResolver = Callable[[str], SignalStrategy]
 
 
@@ -72,6 +75,7 @@ class BacktestResult:
     trades: list[Trade] = field(default_factory=list)
     kill_switch_tripped_on: date | None = None
     kill_switch_reason: str | None = None
+    interest_earned: float = 0.0  # on idle cash, over the whole run
 
 
 def _sessions(
@@ -116,6 +120,8 @@ def run_backtest(
     resolve_strategy: StrategyResolver = get_signal_strategy,
     apply_kill_switch: bool = True,
     market_data: pd.DataFrame | None = None,
+    cash_returns: pd.Series | None = None,
+    delisting_return: float = 0.0,
 ) -> BacktestResult:
     """Simulate `settings` over `price_data` ({ticker: OHLCV frame, tz-naive daily index}).
 
@@ -124,7 +130,14 @@ def run_backtest(
     caps how much history each strategy call receives (None = everything so far).
     `market_data` is the price history of `settings.regime_filter.ticker` and is
     required when the config has a regime filter.
+
+    `cash_returns` is what idle cash earns per session (see
+    `benchmarks.cash_returns_for`); without it cash earns nothing. A holding whose
+    price data ends for good is sold on the next session at its last Close times
+    (1 + `delisting_return`), at normal exit costs.
     """
+    if not -1 <= delisting_return <= 0:
+        raise ValueError(f"delisting_return must be between -1 and 0 (got {delisting_return})")
     portfolio_cfg = settings.portfolio
     regime_filter = settings.regime_filter
     if regime_filter is not None and market_data is None:
@@ -140,6 +153,12 @@ def run_backtest(
     sessions = _sessions({p.ticker: price_data[p.ticker] for p in positions}, start, end)
     if sessions.empty:
         raise ValueError("No sessions to backtest for the given tickers and dates")
+
+    data_ends = data_end_dates({p.ticker: price_data[p.ticker] for p in positions})
+    interest = (
+        cash_returns.reindex(sessions).fillna(0.0) if cash_returns is not None else None
+    )
+    interest_earned = 0.0
 
     state = PortfolioState(
         id=0, name=portfolio_cfg.name, cash=portfolio_cfg.initial_cash, positions=[]
@@ -162,7 +181,52 @@ def run_backtest(
     weights_month: tuple[int, int] | None = None
     previous_session: pd.Timestamp | None = None
 
+    def fill(intent: OrderIntent, fill_price: float, session: pd.Timestamp) -> None:
+        notional = intent.shares * fill_price
+        realized_pnl = None
+        if intent.side == "BUY":
+            costs = cost_model.entry_cost(notional)
+        else:
+            costs = cost_model.exit_cost(notional)
+            held = next(p for p in state.positions if p.ticker == intent.ticker)
+            realized_pnl = (fill_price - held.avg_cost) * intent.shares - costs.total
+        apply_fill_to_state(state, intent, fill_price, costs)
+        trades.append(
+            Trade(
+                date=session.date(),
+                ticker=intent.ticker,
+                side=intent.side,
+                shares=intent.shares,
+                price=fill_price,
+                costs=costs.total,
+                reason=intent.reason,
+                realized_pnl=realized_pnl,
+            )
+        )
+
     for session in sessions:
+        # 0. Cash held since the previous close earns interest. Holdings whose data
+        # has ended are paid out, and orders in them can never fill.
+        if interest is not None and previous_session is not None and state.cash > 0:
+            earned = state.cash * float(interest.at[session])
+            state.cash += earned
+            interest_earned += earned
+        ended = {ticker for ticker, last_bar in data_ends.items() if session > last_bar}
+        if ended:
+            pending = [intent for intent in pending if intent.ticker not in ended]
+            for position in [p for p in state.positions if p.ticker in ended]:
+                price = last_close.get(position.ticker, position.avg_cost)
+                fill(
+                    OrderIntent(
+                        ticker=position.ticker,
+                        side="SELL",
+                        shares=position.shares,
+                        reason=DATA_ENDED_REASON,
+                    ),
+                    price * (1 + delisting_return),
+                    session,
+                )
+
         # 1. Orders queued at the previous close fill at this session's Open.
         unfilled: list[OrderIntent] = []
         for intent in pending:
@@ -170,28 +234,7 @@ def run_backtest(
             if session not in df.index or pd.isna(df.at[session, "Open"]):
                 unfilled.append(intent)  # ticker did not trade today; try next session
                 continue
-            fill_price = float(df.at[session, "Open"])
-            notional = intent.shares * fill_price
-            realized_pnl = None
-            if intent.side == "BUY":
-                costs = cost_model.entry_cost(notional)
-            else:
-                costs = cost_model.exit_cost(notional)
-                held = next(p for p in state.positions if p.ticker == intent.ticker)
-                realized_pnl = (fill_price - held.avg_cost) * intent.shares - costs.total
-            apply_fill_to_state(state, intent, fill_price, costs)
-            trades.append(
-                Trade(
-                    date=session.date(),
-                    ticker=intent.ticker,
-                    side=intent.side,
-                    shares=intent.shares,
-                    price=fill_price,
-                    costs=costs.total,
-                    reason=intent.reason,
-                    realized_pnl=realized_pnl,
-                )
-            )
+            fill(intent, float(df.at[session, "Open"]), session)
         pending = unfilled
 
         # 2. Mark to market at the Close.
@@ -298,4 +341,5 @@ def run_backtest(
         trades=trades,
         kill_switch_tripped_on=tripped_on,
         kill_switch_reason=tripped_reason,
+        interest_earned=interest_earned,
     )
