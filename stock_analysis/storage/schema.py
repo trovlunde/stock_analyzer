@@ -110,6 +110,40 @@ paper_signals = Table(
     Column("metadata_json", Text, nullable=True),
 )
 
+# Append-only: what an LLM said about each filing, and when. Times are UTC.
+filing_scores = Table(
+    "filing_scores",
+    metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("accession_no", Text, nullable=False),
+    Column("cik", Integer, nullable=False),
+    Column("ticker", Text, nullable=False),
+    Column("form", Text, nullable=False),
+    Column("previous_accession_no", Text, nullable=True),
+    Column("accepted_at", DateTime, nullable=True),
+    Column("scored_at", DateTime, nullable=False),
+    Column("mode", Text, nullable=True),
+    Column("model_id", Text, nullable=False),
+    Column("model_cutoff", Date, nullable=False),
+    Column("prompt_version", Text, nullable=False),
+    Column("input_hash", Text, nullable=True),
+    Column("status", Text, nullable=False),
+    Column("error", Text, nullable=True),
+    Column("scores_json", Text, nullable=True),
+    Column("raw_response", Text, nullable=True),
+    Column("input_tokens", Integer, nullable=True),
+    Column("output_tokens", Integer, nullable=True),
+)
+Index(
+    "uq_filing_scores_ok",
+    filing_scores.c.accession_no,
+    filing_scores.c.model_id,
+    filing_scores.c.prompt_version,
+    filing_scores.c.input_hash,
+    unique=True,
+    sqlite_where=filing_scores.c.status == "ok",
+)
+
 
 def create_engine_for_url(database_url: str) -> Engine:
     engine = create_engine(database_url, future=True)

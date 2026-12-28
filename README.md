@@ -210,6 +210,25 @@ uv run stock-analysis-evaluate retrain-pooled --universe sp500
 uv run stock-analysis-evaluate qvm-watchlist --universe sp500 --top 20
 ```
 
+### Filing Scores (LLM, logging only)
+
+Reads new 10-K, 10-Q and 8-K filings, asks an LLM what they say, and appends the scores to the `filing_scores` table. It places no orders; the log is test data for a possible text signal. The full spec and the rules for judging it are in [docs/strategy-improvement-plan.md](docs/strategy-improvement-plan.md#filing-score-logger-spec).
+
+Needs `EDGAR_IDENTITY="Your Name you@example.com"` and Claude API credentials: `ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart`. Filing text is sent to the Claude API, and every scored filing costs tokens.
+
+```bash
+# What would be scored, with estimated tokens: no LLM call, nothing stored
+uv run stock-analysis-evaluate score-filings --tickers AAPL MSFT --since 2026-11-01 --dry-run
+
+# Score at most 5 filings
+uv run stock-analysis-evaluate score-filings --tickers AAPL MSFT --since 2026-11-01 --max-filings 5
+
+# Every evening, from Task Scheduler or cron: current S&P 500 members, last 7 days
+uv run stock-analysis-evaluate score-filings --universe sp500
+```
+
+A filing is scored once per model and prompt version. The scores live in `data/stock_analysis.db`, which git ignores: **back it up**, because scores made before the outcome was known cannot be recreated.
+
 ### Using Python Interactively
 
 You can also import and use functions directly in Python:

@@ -73,7 +73,7 @@ flowchart TB
 | `stock_analysis/notifications/` | Email alerts (daily summary, failures, kill-switch trips) |
 | `stock_analysis/backtest/` | Backtest engine, performance metrics, buy-and-hold benchmarks, walk-forward ML strategy, run log |
 | `stock_analysis/factors/` | QVM factor definitions and scoring, sector discount rates, monthly-rebalanced QVM score provider and watchlist |
-| `stock_analysis/cli/` | Non-interactive CLIs (`evaluate_models`, `backtest`, `qvm`, `retrain`, `universe`, `risk`) |
+| `stock_analysis/cli/` | Non-interactive CLIs (`evaluate_models`, `backtest`, `qvm`, `retrain`, `filing_scores`, `universe`, `risk`) |
 | `stock_analysis/web/` | Flask app and templates |
 | `stock_analysis/research/` | Interactive CLI and exploratory analysis modules |
 | `stock_analysis/ai/` | ML models, classifiers, valuation; `ai/cross_sectional/` holds the pooled LightGBM model (features, labels, walk-forward fitting, calibration, champion/challenger); `ai/fundamentals/point_in_time.py` holds EDGAR fundamentals as known on a date |
@@ -89,6 +89,7 @@ flowchart TB
 Two similarly named areas under `ai/` serve different layers:
 
 - **`ai/fundamentals/`** — data layer: `FundamentalsProvider` protocol, yfinance and EDGAR adapters, composite fallback, and `point_in_time.py` (EDGAR facts with filing dates, answering "what was known on this date"; needs `EDGAR_IDENTITY`).
+- **`ai/filing_scores/`** — logs what an LLM says about new SEC filings (table `filing_scores`), as test data for a text signal. Run through `cli/filing_scores.py` only; never imported by `jobs/`, `trading/` or `web/`.
 - **`ai/fundamental_analysis/`** — analysis layer: valuation models (`StockValuation`), fin statement classifier, examples.
 
 When adding features, put data fetching in `fundamentals/` and valuation logic in `fundamental_analysis/` (or a future `ai/valuation/` rename).

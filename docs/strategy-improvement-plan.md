@@ -257,6 +257,8 @@ The papers were read as abstracts and excerpts, not in full.
 
 **Goal.** Record what an LLM says about each new filing before the outcome is known. The log is the test data for the text signal. It places no orders, and the daily job does not import it.
 
+**Status 2026-12-28:** built and tested with fakes. Not yet run against EDGAR or the LLM, so section extraction and score quality are unverified; the last two points under "Done when" remain.
+
 **Input**
 - 10-K, 10-Q and 8-K filings (with amendments) from current S&P 500 members, fetched through `edgartools`. Needs `EDGAR_IDENTITY`.
 - 10-K and 10-Q: Risk Factors and MD&A, compared with the same section of the previous comparable filing (10-K against last year's 10-K; 10-Q against the same quarter last year). Send the changed passages, not the whole document.
@@ -272,7 +274,7 @@ The papers were read as abstracts and excerpts, not in full.
 | `accounting` | Any restatement, impairment, auditor change or control weakness? (0 to −2 only) |
 | `liquidity` | Has the debt, covenant or funding position improved or worsened? |
 | `tone_change` | Is management's tone more or less confident than in the previous filing? |
-| `evidence` | One short verbatim quote per non-null score |
+| quote | One short verbatim quote per non-null score, stored under `evidence` |
 
 The prompt asks what the text says, never whether the stock will rise. It leaves out ticker, prices and analyst opinion, and replaces the company name with "the company". That reduces recall of known outcomes; it does not remove it.
 
@@ -281,9 +283,10 @@ The prompt asks what the text says, never whether the stock will rise. It leaves
 | Column | Content |
 |---|---|
 | `accession_no`, `cik`, `ticker`, `form` | Which filing |
+| `previous_accession_no` | The filing it was compared with |
 | `accepted_at` | EDGAR acceptance time, in UTC |
 | `scored_at` | When the LLM answered, in UTC |
-| `mode` | `live` or `backfill` |
+| `mode` | `live` when scored within four days of acceptance, otherwise `backfill` |
 | `model_id`, `model_cutoff` | Exact model version and its documented training cutoff |
 | `prompt_version`, `input_hash` | Version of the prompt; SHA-256 of the text sent |
 | `status`, `error` | `ok`, `invalid_output`, `no_text` or `failed` |
@@ -296,19 +299,21 @@ Unique on (`accession_no`, `model_id`, `prompt_version`, `input_hash`) for rows 
 
 | Part | Place |
 |---|---|
-| Fetch and diff sections | `stock_analysis/ai/filing_scores/filings.py` |
+| Fetch sections; anonymise and diff | `stock_analysis/ai/filing_scores/filings.py`, `text.py` |
+| Run loop; "usable from" rule | `stock_analysis/ai/filing_scores/logger.py`, `timing.py` |
 | Prompt, schema, validation | `stock_analysis/ai/filing_scores/scoring.py` |
 | `FilingScorer` protocol and one LLM adapter | `stock_analysis/ai/filing_scores/scorer.py` |
 | Read and write the table | `stock_analysis/storage/filing_score_store.py` |
 | Command | `stock-analysis-evaluate score-filings --universe sp500 --since YYYY-MM-DD [--max-filings N] [--dry-run]` |
 
-Run it once each evening from the scheduler of choice, as a process separate from the trader. `--dry-run` lists the filings and the token count without calling the LLM. `--max-filings` caps the cost of a run. Measure the real cost on 50 filings before scoring the whole index.
+Run it once each evening from the scheduler of choice, as a process separate from the trader. `--dry-run` lists the filings with an estimated token count, without calling the LLM. `--max-filings` caps the cost of a run. Measure the real cost on 50 filings before scoring the whole index.
 
 **Rules**
 1. A score may be used from the first Open after both `accepted_at` and `scored_at`. For `backfill` rows only `accepted_at` applies, and only filings accepted after `model_cutoff` count as evidence.
 2. Filing text is untrusted input. The LLM gets no tools, and nothing but schema-valid JSON is kept as a score.
 3. A quote in `evidence` that is not found in the text sent makes the row `invalid_output`.
-4. A failed filing is recorded and retried on the next run. One failure does not stop the others.
+4. A failed filing is recorded and retried on the next run. One failure does not stop the others. A filing with no usable text, or whose answer is invalid, is given up on after three attempts.
+5. A refusal is recorded as `invalid_output`. It is not passed to another model, because `model_id` and `model_cutoff` must describe the model that answered.
 
 **Done when**
 - Tests cover diffing, schema validation, invented quotes, retries, running twice without duplicates, and the "usable from" rule, all with a fake scorer and no network.
@@ -395,7 +400,7 @@ Still open: slippage is a flat 0.05 %. That is fine for liquid ETFs. For wide st
 | # | Task | Size | Notes |
 |---|---|---|---|
 | O2 | **The baseline the text scores must beat.** Run `qvm` in the backtester on a historical S&P 500 sample, with `EDGAR_IDENTITY="Name email"` set. Same protocol: compare variants on 2007–2016, final check on 2016–2026. | Medium (mostly download time) | Needs the owner's SEC contact identity. Results stay flattered until O6 is solved |
-| O7 | Build the [filing-score logger](#filing-score-logger-spec) and start collecting. Logging only, no trading. | Medium | Can run in parallel with O2. Start early: scores recorded before the outcome is known cannot be recreated later |
+| O7 | Start collecting with the [filing-score logger](#filing-score-logger-spec) (built 2026-12-28): set the credentials, check 30 filings by hand, then schedule it every evening. Logging only, no trading. | Small | Can run in parallel with O2. Start early: scores recorded before the outcome is known cannot be recreated later |
 | O1 | Fix re-entry after a trailing stop. Today the stop level trails the 63-day high whatever the entry was, and re-entry is allowed as soon as the price is back above it, so a state-based signal churns (12 % cost drag). Options: a cool-down after a stop-out, or re-entry only on a new N-day high. Test on 2007–2016 only. | Small | Stops are opt-in; nothing live uses them |
 | O3 | Review the two paper portfolios after six and twelve months against SPY and their own universes, using the benchmark section of the daily report. This is the only test period nothing has been tuned on. | Small, recurring | From 2026-11 |
 | O4 | Decide whether to keep the no-trade band (`trend_entry_threshold: 0.02`, `trend_exit_threshold: -0.02`) in the ETF config: half the trades and cost for the same result on 2007–2016. Not yet run on 2016–2026. | Small | |
