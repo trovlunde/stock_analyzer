@@ -1,8 +1,9 @@
-"""Pooled cross-sectional movement model: one LightGBM model for a whole
-universe, predicting which stocks will beat it over the next sessions.
+"""Pooled cross-sectional movement model: one model (LightGBM or a small
+neural net) for a whole universe, predicting which stocks will beat it over the next sessions.
 
 - `features.build_feature_panel`: per-date ranked stock features plus market context.
 - `labels.build_labels`: top-quintile forward return relative to the universe.
+- `neural`: the neural net alternative to LightGBM.
 - `model.PooledModelScoreProvider`: walk-forward training, calibration, threshold.
 - `report.pooled_report_sections`: importances, rank IC per year, calibration.
 - `champion`: champion/challenger comparison for scheduled retraining.

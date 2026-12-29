@@ -23,15 +23,27 @@ def daily_sharpe(returns: pd.Series) -> float | None:
     return float(returns.mean() / std)
 
 
-def performance_metrics(equity: pd.Series) -> dict:
-    """Return and risk statistics for a daily equity curve (risk-free rate of zero)."""
+def excess_returns(equity: pd.Series, risk_free: pd.Series | None = None) -> pd.Series:
+    """Daily returns of `equity` minus the risk-free return per session (default zero)."""
     returns = equity.pct_change().dropna()
+    if risk_free is None:
+        return returns
+    return returns - risk_free.reindex(returns.index).fillna(0.0)
+
+
+def performance_metrics(equity: pd.Series, risk_free: pd.Series | None = None) -> dict:
+    """Return and risk statistics for a daily equity curve.
+
+    Sharpe and Sortino use returns above `risk_free` (per session; default zero).
+    """
+    returns = equity.pct_change().dropna()
+    excess = excess_returns(equity, risk_free)
     years = len(returns) / TRADING_DAYS_PER_YEAR
     total_return = float(equity.iloc[-1] / equity.iloc[0] - 1)
     cagr = (1 + total_return) ** (1 / years) - 1 if years > 0 and total_return > -1 else None
 
-    sharpe_daily = daily_sharpe(returns)
-    downside = math.sqrt(float((returns.clip(upper=0) ** 2).mean())) if len(returns) else 0.0
+    sharpe_daily = daily_sharpe(excess)
+    downside = math.sqrt(float((excess.clip(upper=0) ** 2).mean())) if len(excess) else 0.0
     max_drawdown = float((equity / equity.cummax() - 1).min())
 
     return {
@@ -41,7 +53,7 @@ def performance_metrics(equity: pd.Series) -> dict:
         if len(returns) > 1 else None,
         "sharpe": sharpe_daily * math.sqrt(TRADING_DAYS_PER_YEAR)
         if sharpe_daily is not None else None,
-        "sortino": float(returns.mean() / downside * math.sqrt(TRADING_DAYS_PER_YEAR))
+        "sortino": float(excess.mean() / downside * math.sqrt(TRADING_DAYS_PER_YEAR))
         if downside > 0 else None,
         "max_drawdown": max_drawdown,
         "calmar": cagr / abs(max_drawdown) if cagr is not None and max_drawdown < 0 else None,
@@ -64,6 +76,7 @@ def trade_statistics(result: BacktestResult) -> dict:
         if years > 0 else None,
         "total_costs": total_costs,
         "cost_drag": total_costs / result.initial_cash,
+        "cash_interest": result.interest_earned / result.initial_cash,
         "avg_exposure": float(result.exposure.mean()),
     }
 

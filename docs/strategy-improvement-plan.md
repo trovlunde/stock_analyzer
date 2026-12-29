@@ -157,7 +157,23 @@ Reading the numbers:
 - **The config as is (V0) passed a real out-of-sample test.** It was chosen on 2016–2026; on 2007–2016, which it never saw, it beat buy-and-hold of its universe (Sharpe 0.64 against 0.48, in 70 % of resamples) with a drawdown of −12 % against −41 %. Together with 2016–2026 (a tie on Sharpe, half the drawdown) this is the best evidence in this document. The paper portfolio keeps this config.
 - **HRP did not carry over.** On 2007–2016 it won by holding mostly bonds during a bond bull market (3 % volatility). On 2016–2026 it lost to buy-and-hold. Not adopted.
 - **The no-trade band halves trading and cost** for about the same result. A cheap improvement, but too small to separate from noise; it is not switched on in the paper config.
-- **The trailing stops as built hurt badly** (cost drag 12–13 %). The stop level trails the highest close of the last 63 sessions regardless of entry, and re-entry is allowed as soon as the price is back above it, so a state-based BUY buys straight back and is stopped out again (open task O1). Stops are opt-in; nothing live uses them.
+- **The trailing stops as built hurt badly** (cost drag 12–13 %). The stop level trails the highest close of the last 63 sessions regardless of entry, and re-entry is allowed as soon as the price is back above it, so a state-based BUY buys straight back and is stopped out again. A stricter re-entry rule was tested and not adopted (O1, below). Stops are opt-in; nothing live uses them.
+
+**O1: stricter re-entry after a trailing stop (tested, not adopted, 2026-12-29).** The prototype adds a second, higher price level that must be reached before buying: `high − fraction × (high − stop)`, where `high` is the highest close of the last 63 sessions. A fraction of 1 is the current rule; 0 requires a new 63-session closing high. ETF trend portfolio, ATR stop, 2007-03-01 to 2016-11-09, run under the new rules (cash interest, Sharpe above the T-bill rate), so these numbers cannot be compared with the table above. The runs were made with `--no-log`.
+
+| | No stop (config as is) | ATR stop, fraction 1 (current rule) | Fraction 0.5 | Fraction 0 |
+|---|---:|---:|---:|---:|
+| CAGR | 4.76 % | 2.23 % | 2.37 % | 1.79 % |
+| Sharpe (excess) | 0.57 | 0.27 | 0.32 | 0.25 |
+| Max drawdown | −11.68 % | −15.40 % | −13.34 % | −11.44 % |
+| Trades | 722 | 2,726 | 1,495 | 1,065 |
+| Cost drag | 3.18 % | 13.08 % | 7.33 % | 5.23 % |
+| Avg exposure | 74 % | 63 % | 56 % | 47 % |
+
+- The rule does reduce churn: trades and cost drag fall by 44–61 %.
+- **Every version with a stop still loses clearly to no stop.** CAGR and Sharpe are 38–56 % of the no-stop values. Only fraction 0 matches the drawdown without a stop, and it does so with far less money invested.
+- The level blocks every new BUY, including first entries, because `decide()` does not know whether a stop was hit. This probably explains part of the lower exposure.
+- The prototype was not merged: it would add a setting that no portfolio should use. The stop code is unchanged. No further stop tuning on this period.
 
 Pooled model (`ml_pooled`, `config/research-pooled.yaml`), one untuned run with default parameters: 150 tickers drawn at random from all 884 S&P 500 members since 1976, of which 105 have Yahoo prices, traded only while they were index members; 2016-11-10 to 2026-11-09.
 
@@ -206,16 +222,152 @@ Ordered by expected value for a hobby-scale, daily-bar, free-data setup. Each is
 
 | Approach | What it is | Why it fits here | Caveat |
 |---|---|---|---|
-| **Cross-sectional learning-to-rank** | LightGBM `lambdarank` ranking stocks per date; trade top-k | Natural next step from the pooled model; directly optimises the thing we trade | Needs a universe of 100+ names |
+| ~~**Cross-sectional learning-to-rank**~~ | LightGBM `lambdarank` ranking stocks per date; trade top-k | Spiked 2026-11-12, see below: a volatility bet, not adopted | Needs a universe of 100+ names |
+| **LLM text signals** (next spike) | An LLM reads 10-K/10-Q changes and 8-Ks and returns fixed scores; the scores are features next to QVM | The only item here that adds information not already in prices; EDGAR adapter exists; filings are free and timestamped | The model may already know what happened next, so only filings after its training cutoff count as evidence. Spec: [Filing-score logger](#filing-score-logger-spec) |
 | **Meta-labeling** | Keep a simple primary signal (trend/QVM); a second model predicts whether *that signal's* trade will pay off and sizes accordingly | Reuses existing signals; easier problem than raw direction | Needs enough primary-signal trades to train on |
 | **Regime detection** | Hidden Markov model or simple vol/trend states to scale exposure | statsmodels already present in `diagnostics/`; improves drawdown more than return | Keep it to 2–3 states; easy to over-fit |
 | **Post-earnings drift and revisions** | Earnings surprise, guidance and estimate-revision signals | Well-documented anomaly; EDGAR 8-K dates are free | Consensus-estimate history is limited on free sources |
-| **LLM text signals** | Score 10-K/10-Q/8-K changes, risk-factor diffs and earnings-call tone with an LLM; use as features | EDGAR adapter exists; filings are free and timestamped | Use only filings dated after the model's training cutoff when backtesting, otherwise the model "knows" the outcome |
 | **Additional factor sleeves** | Low-volatility / betting-against-beta, short-term reversal, 52-week-high | Cheap to add once the ranking backtester exists; diversify momentum | Reversal is turnover-heavy; cost-sensitive |
 | **Pairs / statistical arbitrage** | Cointegration-based spread trading | Stationarity helpers already exist | Needs shorting; current portfolio is long-only |
 | **Conformal prediction** | Distribution-free prediction intervals; trade only when the interval excludes zero | Principled replacement for the hand-set confidence threshold | Coverage guarantees weaken under regime shift |
 | **Time-series foundation models** | Pretrained forecasters (Chronos, TimesFM, etc.) zero-shot on returns or volatility | Low effort to benchmark | Evidence for return forecasting is weak; volatility forecasting is the more promising use |
 | **Oslo Børs factor strategies** | Run QVM/momentum on Norwegian equities | Titlon provides academic-quality Norwegian price and factor data; `oslo_tickers.py` exists | Liquidity and spreads are much worse than US large-cap |
+
+**Learning-to-rank spike (2026-11-12).** `--set pooled_objective=lambdarank` trains an `LGBMRanker` on the pooled model's features, with each date as one query and five forward-return quantile grades as relevance. It has no calibration and no threshold. As a control, `--strategies feature_rank --set rank_feature=vol_63` holds the ten most volatile members with no model. All runs use the full S&P 500 history (884 all-time members, 64–82 % with Yahoo prices), 2007-03-01 to 2016-11-09, 20-session horizon, top 10, `--no-kill-switch`:
+
+| | Classifier | LTR | LTR, exit rank 30 | Screen: top 10 by `vol_63` | Buy & hold (members) | SPY |
+|---|---:|---:|---:|---:|---:|---:|
+| CAGR | 9.62 % | 19.55 % | 17.39 % | 18.21 % | 8.40 % | 6.76 % |
+| Volatility | 21.62 % | 25.61 % | 28.96 % | 34.43 % | 21.69 % | 21.08 % |
+| Sharpe | 0.53 | 0.82 | 0.70 | 0.66 | 0.48 | 0.42 |
+| Max drawdown | −48.56 % | −51.00 % | −58.45 % | −47.93 % | −54.16 % | −55.19 % |
+| Turnover / cost drag | 19.8×/yr / 16.3 % | 29.2×/yr / 42.3 % | 21.8×/yr / 26.9 % | 3.8×/yr / 5.6 % | — | — |
+| Rank IC (20 sessions, all days) | −0.007 | −0.012 | −0.014 | −0.000 | — | — |
+| Resamples where Sharpe beats members buy & hold | 59 % | 95 % | 87 % | 75 % | — | — |
+
+Probability of backtest overfitting over the four: 40 %.
+
+- **The ranker is not picking stocks. It is betting on volatility.** Its overall rank IC is negative: below zero in 2007, 2008, 2011 and 2012, and above zero in 2009, 2010 and 2016, the high-beta rebound years. Its picks sit at the 87th percentile of 63-day volatility among the day's members (the new "What the picks look like" report section). Volatility and beta are its top features.
+- **A one-line screen does most of the same.** Holding the ten most volatile members earns 18 % a year with a seventh of the ranker's trading cost. The ranker's higher Sharpe comes from lower volatility than the raw screen, not from better picks: the screen's top 10 beat the universe by 1.9 % per 20 sessions, the ranker's by 1.3 %.
+- **Survivorship flatters exactly this bet.** About a third of the 2007 members have no Yahoo prices, and those are mostly companies that were later delisted, which is where volatile losers end up (O6). A high-volatility tilt on the survivors looks better than it was.
+- Not adopted, and not run on 2016–2026: there is no winner to confirm. Next, if this line is continued: neutralise the target so a style tilt cannot win. One option is to grade forward returns divided by each stock's volatility. Another is to rank within volatility buckets. Then judge on rank IC first and backtest returns second.
+
+**Neural net in the pooled model (2026-12-29).** `--set pooled_model=mlp` replaces LightGBM with the average of five small neural nets (32 and 16 units). Rows, features, label, purge, calibration and threshold are the same. Full S&P 500 history, 2007-03-01 to 2016-11-09, 20-session horizon, top 10, `--no-kill-switch`. The net's settings were fixed before the run and not tuned.
+
+Ranking skill was the test chosen beforehand. Scores are averaged over three seeds per model; the intervals are 95 % block-bootstrap intervals (60-session blocks):
+
+| | LightGBM | Neural net | Difference (net − LightGBM) |
+|---|---:|---:|---:|
+| Rank IC | −0.008 (−0.043 to 0.024) | −0.005 (−0.043 to 0.034) | 0.003 (−0.014 to 0.019) |
+| Rank IC with 63-day volatility held constant | −0.004 (−0.021 to 0.012) | −0.000 (−0.022 to 0.021) | 0.004 (−0.010 to 0.019) |
+| Top 10 vs universe, per 20 sessions, before costs | 0.76 % (−0.02 % to 1.59 %) | 0.07 % (−0.74 % to 0.90 %) | −0.69 % (−1.41 % to −0.00 %) |
+| Volatility percentile of the top 10 | 91st | 90th | |
+
+Backtest after costs, one seed each:
+
+| | LightGBM | Neural net | Buy & hold (members) | SPY |
+|---|---:|---:|---:|---:|
+| CAGR | 6.72 % | 8.08 % | 8.43 % | 6.76 % |
+| Sharpe | 0.37 | 0.43 | 0.46 | 0.39 |
+| Max drawdown | −48.02 % | −40.11 % | −54.08 % | −55.19 % |
+| Turnover / cost drag | 21.2×/yr / 16.4 % | 25.7×/yr / 20.6 % | — | — |
+| Resamples where Sharpe beats members buy & hold | 36 % | 47 % | — | — |
+
+- **Neither model ranks stocks better than chance, and the net does not beat LightGBM at it.** Their rankings are also much alike (rank correlation 0.81), and averaging the two does not help (rank IC −0.006).
+- **The net's higher backtest Sharpe is not evidence of skill.** Its top 10 did no better than the universe. The gap is small, comes from one seed, and about half the money sits in cash in both runs.
+- Both models mostly pick volatile stocks, as the ranker did.
+- Not adopted, and not run on 2016–2026. The limit is what the price features contain, not the type of model, which supports spending the effort on fundamentals (O2) and text (O7).
+- The classifier's figures differ from the learning-to-rank table above (CAGR 9.62 % there): that run used the engine from before ended holdings were paid out and cash earned interest, and its Sharpe was not measured above the T-bill rate. The price data and member list may also have changed since.
+
+### Role of LLMs
+
+Decided 2026-12-28: use an LLM as a source of features, not as the trader.
+
+| Job | Owner |
+|---|---|
+| Read filings and return fixed scores | LLM |
+| Rank stocks on QVM plus text scores | `factors/` or LightGBM |
+| Sizing, stops, kill switch, execution | Existing deterministic code |
+
+- **Why not let the LLM pick trades?** [FINSABER](https://arxiv.org/abs/2505.07078v5) re-tested published LLM strategies over longer periods and more stocks, delisted ones included, and found that the reported advantages often vanish. In a 50-day live test of 21 models, [LiveTradeBench](https://arxiv.org/html/2511.03628v1) found that a high general leaderboard score did not mean better trading.
+- **Why use one at all?** Our price features are close to exhausted: the pooled model has a rank IC of 0.013 and the ranker is mostly a volatility bet. Text is new information. [One study](https://arxiv.org/html/2510.26228v1) found that LLM news scores improved a momentum strategy, also after the model's training cutoff, but it assumed costs of 2 bps; our configs use 5 bps plus commission.
+- **Why expect little?** [Lopez-Lira and Tang](https://arxiv.org/html/2304.07619v6) report that returns from such signals fell as LLM use spread.
+- **Scope:** individual stocks only. The ETF trend portfolio has no company filings to read and stays as it is.
+
+The papers were read as abstracts and excerpts, not in full.
+
+### Filing-score logger: spec
+
+**Goal.** Record what an LLM says about each new filing before the outcome is known. The log is the test data for the text signal. It places no orders, and the daily job does not import it.
+
+**Status 2026-12-28:** built and tested with fakes. Not yet run against EDGAR or the LLM, so section extraction and score quality are unverified; the last two points under "Done when" remain.
+
+**Input**
+- 10-K, 10-Q and 8-K filings (with amendments) from current S&P 500 members, fetched through `edgartools`. Needs `EDGAR_IDENTITY`.
+- 10-K and 10-Q: Risk Factors and MD&A, compared with the same section of the previous comparable filing (10-K against last year's 10-K; 10-Q against the same quarter last year). Send the changed passages, not the whole document.
+- 8-K: the item text and exhibit 99.1 (normally the earnings release) when present.
+
+**Output of the LLM.** JSON checked against a schema. Each score is an integer from −2 (clearly worse for shareholders) to +2 (clearly better), or `null` when the filing does not cover it. `null` is never stored as 0.
+
+| Field | Question |
+|---|---|
+| `guidance` | Was the outlook raised or cut? |
+| `demand` | Are demand, orders or pricing described as better or worse than before? |
+| `risk_change` | Were material risks removed (+) or added (−)? |
+| `accounting` | Any restatement, impairment, auditor change or control weakness? (0 to −2 only) |
+| `liquidity` | Has the debt, covenant or funding position improved or worsened? |
+| `tone_change` | Is management's tone more or less confident than in the previous filing? |
+| quote | One short verbatim quote per non-null score, stored under `evidence` |
+
+The prompt asks what the text says, never whether the stock will rise. It leaves out ticker, prices and analyst opinion, and replaces the company name with "the company". That reduces recall of known outcomes; it does not remove it.
+
+**Storage.** New append-only table `filing_scores` in `storage/schema.py`:
+
+| Column | Content |
+|---|---|
+| `accession_no`, `cik`, `ticker`, `form` | Which filing |
+| `previous_accession_no` | The filing it was compared with |
+| `accepted_at` | EDGAR acceptance time, in UTC |
+| `scored_at` | When the LLM answered, in UTC |
+| `mode` | `live` when scored within four days of acceptance, otherwise `backfill` |
+| `model_id`, `model_cutoff` | Exact model version and its documented training cutoff |
+| `prompt_version`, `input_hash` | Version of the prompt; SHA-256 of the text sent |
+| `status`, `error` | `ok`, `invalid_output`, `no_text` or `failed` |
+| `scores_json`, `raw_response` | Validated scores; the unedited answer |
+| `input_tokens`, `output_tokens` | For cost tracking |
+
+Unique on (`accession_no`, `model_id`, `prompt_version`, `input_hash`) for rows with status `ok`. A new model or prompt adds rows; it never overwrites old ones. The database lives under `data/`, which git ignores, so it must be backed up: lost live rows cannot be recreated.
+
+**Code**
+
+| Part | Place |
+|---|---|
+| Fetch sections; anonymise and diff | `stock_analysis/ai/filing_scores/filings.py`, `text.py` |
+| Run loop; "usable from" rule | `stock_analysis/ai/filing_scores/logger.py`, `timing.py` |
+| Prompt, schema, validation | `stock_analysis/ai/filing_scores/scoring.py` |
+| `FilingScorer` protocol and one LLM adapter | `stock_analysis/ai/filing_scores/scorer.py` |
+| Read and write the table | `stock_analysis/storage/filing_score_store.py` |
+| Command | `stock-analysis-evaluate score-filings --universe sp500 --since YYYY-MM-DD [--max-filings N] [--dry-run]` |
+
+Run it once each evening from the scheduler of choice, as a process separate from the trader. `--dry-run` lists the filings with an estimated token count, without calling the LLM. `--max-filings` caps the cost of a run. Measure the real cost on 50 filings before scoring the whole index.
+
+**Rules**
+1. A score may be used from the first Open after both `accepted_at` and `scored_at`. For `backfill` rows only `accepted_at` applies, and only filings accepted after `model_cutoff` count as evidence.
+2. Filing text is untrusted input. The LLM gets no tools, and nothing but schema-valid JSON is kept as a score.
+3. A quote in `evidence` that is not found in the text sent makes the row `invalid_output`.
+4. A failed filing is recorded and retried on the next run. One failure does not stop the others. A filing with no usable text, or whose answer is invalid, is given up on after three attempts.
+5. A refusal is recorded as `invalid_output`. It is not passed to another model, because `model_id` and `model_cutoff` must describe the model that answered.
+
+**Done when**
+- Tests cover diffing, schema validation, invented quotes, retries, running twice without duplicates, and the "usable from" rule, all with a fake scorer and no network.
+- A person has checked 30 filings against their scores, and scoring the same 30 twice gives the same sign in at least 90 % of the non-null scores.
+- It has run on five consecutive trading days without manual help.
+
+**How it will be judged.** Fixed now, before any data exists:
+1. The text factor is the plain mean of the non-null scores, ranked within sector. No fitted weights.
+2. First test: does it add rank IC over QVM on 20-session forward returns? The 90 % block-bootstrap interval of the added IC must lie above zero.
+3. Only then: QVM plus text against QVM alone in the backtester, after costs, followed by the promotion rule in section 4.
+4. No decision before 12 months of live rows. For an earlier indication, backfill with an older open-weight model that has a documented cutoff, which gives a longer clean window than a recent model.
 
 ### Explicitly not recommended
 
@@ -225,6 +377,7 @@ Ordered by expected value for a hobby-scale, daily-bar, free-data setup. Each is
 | Reinforcement-learning trading agents | Sample-inefficient, very hard to validate, no edge over supervised + rules here |
 | Intraday / high-frequency strategies | Data, latency and cost model are all daily-bar; yfinance intraday history is short |
 | Leveraged mini-future / bull-bear execution of ML signals | Financing and spread dominate; the cost analysis in this repo already shows the decay |
+| An LLM that picks trades or sizes positions | Cannot be validated on 2007–2026, because the model may know the outcomes; see [Role of LLMs](#role-of-llms) |
 | More classifier types in the grid search | Model class is not the bottleneck; labels, features and validation are |
 
 ---
@@ -236,7 +389,7 @@ Ordered by expected value for a hobby-scale, daily-bar, free-data setup. Each is
 3. Re-evaluate the current MA and ML strategies in the new engine — this sets the baseline and may show the current ML signal has no edge.
 4. Phase 2: state-based trend + vol-targeted sizing + wider universe (largest practical improvement to the paper portfolio).
 5. Phase 2: pooled cross-sectional model and point-in-time QVM.
-6. Phase 3 spikes, one at a time, starting with learning-to-rank and meta-labeling.
+6. Phase 3 spikes, one at a time. Learning-to-rank is done (not adopted). Next: LLM text signals on top of QVM, then meta-labeling.
 
 Success criterion throughout: a strategy is promoted to the paper portfolio only if it beats buy-and-hold of its own universe on risk-adjusted return, net of costs, on a test period that was not used to choose it.
 
@@ -244,7 +397,38 @@ Success criterion throughout: a strategy is promoted to the paper portfolio only
 
 ## 5. Open tasks
 
-Status on 2026-11-12: Phases 0–2 are done; every checkbox in section 3 is ticked. Results are in the Phase 1 and Phase 2 sections. What is left is listed here in the order it should be picked up. Tooling work (visualisation clean-up, Polars spike) is tracked separately in [issues/README.md](./issues/README.md).
+Status on 2026-12-29: Phases 0–2 are done; every checkbox in section 3 is ticked. Results are in the Phase 1 and Phase 2 sections. What is left is listed here in the order it should be picked up. Tooling work (visualisation clean-up, Polars spike) is tracked separately in [issues/README.md](./issues/README.md).
+
+### Backtester check (2026-12-28)
+
+The engine is sound for the ETF portfolio. Stock-universe results are still limited by missing delisted companies (O6).
+
+| Check | Result |
+|---|---|
+| Test suite | 695 passed |
+| Engine forced to stay long SPY, 2016-11-10 to 2026-11-09 (before the fixes below) | CAGR 15.03 % against 15.11 % for buy-and-hold; Sharpe 0.87 for both |
+| ETF config as is, 2007-03-01 to 2016-11-09, old rules | CAGR 4.74 %, Sharpe 0.64 (documented: 4.71 %, 0.64). With `--no-cash-interest` the new engine gives the same CAGR, drawdown and 716 trades |
+| Same with the ±2 % no-trade band, old rules | CAGR 4.93 %, Sharpe 0.66 (documented: 4.93 %, 0.66) |
+| Same with four times the slippage, old rules | CAGR 4.36 %, Sharpe 0.58 |
+| ETF config as is, 2016-11-10 to 2026-11-09, old rules | CAGR 6.66 %, Sharpe 0.84 (documented as run D: 6.84 %, 0.85). Cause of the small difference not investigated |
+
+Fixed:
+1. **Positions whose price data ends are paid out** on the next session at the last Close, and orders queued in them are dropped. `--delisting-return -0.3` tests a harsher outcome. This rarely matters with Yahoo data: of 664 index members with prices, one has a history that ends before 2026, while 220 have no prices at all. The larger problem is O6.
+2. **Idle cash earns the 13-week T-bill rate (`^IRX`), and Sharpe and Sortino are measured above it**, for the strategy and the benchmarks. `--no-cash-interest` gives the old behaviour for cash; the paper portfolio does not credit interest.
+
+ETF config under the new rules:
+
+| | 2007–2016: strategy | Buy & hold (universe) | SPY | 2016–2026: strategy | Buy & hold (universe) | SPY |
+|---|---:|---:|---:|---:|---:|---:|
+| CAGR | 4.76 % | 6.20 % | 6.76 % | 7.37 % | 11.59 % | 15.11 % |
+| Sharpe (excess) | 0.57 | 0.44 | 0.39 | 0.62 | 0.67 | 0.73 |
+| Max drawdown | −11.68 % | −41.00 % | −55.19 % | −10.87 % | −28.45 % | −33.72 % |
+| Resamples where Sharpe beats universe buy & hold | 65 % | | | 40 % | | |
+
+- The strategy still leads its universe on 2007–2016. On 2016–2026 the earlier tie on Sharpe becomes a small deficit. What holds in both periods is the much smaller drawdown.
+- **Sharpe ratios elsewhere in this document use the old rules** (risk-free rate of zero, no interest) and cannot be compared with new runs. Runs logged before the change are flagged in the report until they are rerun.
+
+Still open: slippage is a flat 0.05 %. That is fine for liquid ETFs. For wide stock universes, also report the result at two and four times that cost.
 
 ### Decisions taken in Phase 2
 
@@ -256,16 +440,18 @@ Status on 2026-11-12: Phases 0–2 are done; every checkbox in section 3 is tick
 
 ### Next tasks, in order
 
+O1 (re-entry after a trailing stop) is closed: tested and not adopted, see the second round of Phase 2 results.
+
 | # | Task | Size | Notes |
 |---|---|---|---|
-| O1 | Fix re-entry after a trailing stop. Today the stop level trails the 63-day high whatever the entry was, and re-entry is allowed as soon as the price is back above it, so a state-based signal churns (12 % cost drag). Options: a cool-down after a stop-out, or re-entry only on a new N-day high. Test on 2007–2016 only. | Small | Stops are opt-in; nothing live uses them |
-| O2 | Run `qvm` in the backtester on a historical S&P 500 sample, with `EDGAR_IDENTITY="Name email"` set. Same protocol: compare variants on 2007–2016, final check on 2016–2026. | Medium (mostly download time) | Needs the owner's SEC contact identity |
-| O3 | Review the two paper portfolios after six and twelve months against SPY and their own universes, using the two benchmark sections of the daily report (SPY, and equal-weight buy-and-hold of the portfolio's own tickers since its first session, added 2026-11-12). This is the only test period nothing has been tuned on. | Small, recurring | From 2026-11 |
+| O2 | **The baseline the text scores must beat.** Run `qvm` in the backtester on a historical S&P 500 sample, with `EDGAR_IDENTITY="Name email"` set. Same protocol: compare variants on 2007–2016, final check on 2016–2026. | Medium (mostly download time) | Needs the owner's SEC contact identity. Results stay flattered until O6 is solved |
+| O7 | Start collecting with the [filing-score logger](#filing-score-logger-spec) (built 2026-12-28): set the credentials, check 30 filings by hand, then schedule it every evening. Logging only, no trading. | Small | Can run in parallel with O2. Start early: scores recorded before the outcome is known cannot be recreated later |
+| O3 | Review the two paper portfolios after six and twelve months against SPY and their own universes, using the benchmark section of the daily report. This is the only test period nothing has been tuned on. | Small, recurring | From 2026-11 |
 | O4 | Decide whether to keep the no-trade band (`trend_entry_threshold: 0.02`, `trend_exit_threshold: -0.02`) in the ETF config: half the trades and cost for the same result on 2007–2016. Not yet run on 2016–2026. | Small | |
-| O5 | Pooled model follow-ups, only if Phase 3 learning-to-rank does not replace it: a longer label horizon (20–60 sessions), a larger universe (the full index, not a 150-name sample), triple-barrier labels. The model is calibrated but its ranking edge (rank IC 0.013) does not survive costs. | Medium | `retrain-pooled` exists, but nothing reads the saved model |
+| O5 | Pooled model follow-ups. A neural net on the same features (Phase 3, 2026-12-29) did not rank better than LightGBM either. The learning-to-rank spike (Phase 3, 2026-11-12) did not replace the classifier: on the full index with a 20-session horizon, both have a rank IC at or below zero, and the ranker's return is a volatility tilt that a one-feature screen matches. What is left: a volatility-neutral target (forward return divided by volatility, or ranks within volatility buckets), and triple-barrier labels. The model is calibrated but has shown no ranking edge that survives costs. | Medium | `retrain-pooled` exists, but nothing reads the saved model |
 | O6 | Price history for delisted companies. Yahoo has none for about a third of past S&P 500 members, so survivorship bias remains before 2017 (61–71 % coverage). Needs another data source. | Medium | Data source to be found |
 
-After these: the Phase 3 spikes, starting with learning-to-rank (it builds directly on the pooled model's features, labels and historical universe) and meta-labeling on top of `trend_state`.
+After these: judge the text scores against QVM once there is enough live data, then meta-labeling on top of `trend_state`.
 
 ### Small fixes
 

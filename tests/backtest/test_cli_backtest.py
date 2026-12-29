@@ -40,6 +40,8 @@ class FakeProvider:
             return pd.DataFrame()
         n = 400
         dates = pd.date_range("2022-01-03", periods=n, freq="B", tz="America/New_York")
+        if ticker == "^IRX":  # a yield in percent, not a price
+            return pd.DataFrame({"Close": 2.0}, index=dates)
         phase = sum(ord(c) for c in ticker)
         close = 100 + 0.05 * np.arange(n) + 10 * np.sin((np.arange(n) + phase) / 15)
         return pd.DataFrame(
@@ -81,7 +83,7 @@ def test_backtest_report_compares_strategy_with_benchmarks(config_path, tmp_path
     assert "400 sessions" in report
     assert "Configurations tried on this universe and period: 1" in report
     assert output.read_text(encoding="utf-8") == report
-    assert provider.requested == ["AAA", "BBB", "SPY"]
+    assert provider.requested == ["AAA", "BBB", "^IRX", "SPY"]
     # The strategy must actually have traded for the comparison to mean anything
     trades_row = next(line for line in report.splitlines() if line.startswith("| Trades"))
     assert int(trades_row.split("|")[2]) > 0
@@ -276,3 +278,54 @@ def test_report_has_returns_per_calendar_year(config_path, tmp_path):
     assert "## Return per calendar year" in report
     assert "| Year | Strategy | Buy & hold (universe) | Buy & hold (SPY) |" in report
     assert "| 2022 |" in report and "| 2023 |" in report
+
+
+def _row(report, label):
+    return next(line for line in report.splitlines() if line.startswith(f"| {label} |"))
+
+
+def test_cash_interest_is_on_by_default_and_can_be_switched_off(config_path, tmp_path):
+    args = ("--strategies", "ma_crossover")
+    default = run_backtest_command(_args(config_path, tmp_path, *args), FakeProvider())
+    without = run_backtest_command(
+        _args(config_path, tmp_path, *args, "--no-cash-interest"), FakeProvider()
+    )
+
+    assert "Cash earns the 13-week T-bill rate" in default
+    assert float(_row(default, "Interest on cash").split("|")[2].strip(" %")) > 0
+    assert "Cash earns nothing; Sharpe and Sortino are above" in without
+    assert _row(without, "Interest on cash").split("|")[2].strip() == "0.00%"
+    # A different simulation is a different trial
+    assert "Configurations tried on this universe and period: 2" in without
+
+
+def test_missing_yield_data_is_reported(config_path, tmp_path):
+    report = run_backtest_command(
+        _args(config_path, tmp_path, "--strategies", "ma_crossover"),
+        FakeProvider(unknown=["^IRX"]),
+    )
+
+    assert "No ^IRX data: cash earns nothing and Sharpe uses a risk-free rate of zero" in report
+
+
+def test_runs_logged_by_an_older_backtester_are_pointed_out(config_path, tmp_path):
+    log = tmp_path / "runs.jsonl"
+    run_backtest_command(
+        _args(config_path, tmp_path, "--strategies", "ma_crossover"), FakeProvider()
+    )
+    record = json.loads(log.read_text(encoding="utf-8"))
+    del record["engine_version"]
+    log.write_text(json.dumps(record) + "\n", encoding="utf-8")
+
+    other = run_backtest_command(
+        _args(config_path, tmp_path, "--strategies", "ma_crossover", "--set", "ma_short=8"),
+        FakeProvider(),
+    )
+    rerun = run_backtest_command(
+        _args(config_path, tmp_path, "--strategies", "ma_crossover"), FakeProvider()
+    )
+
+    assert "1 of these configurations were logged by an older version" in other
+    # Rerunning the old configuration replaces it
+    assert "older version" not in rerun
+    assert "Configurations tried on this universe and period: 2" in rerun

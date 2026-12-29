@@ -54,6 +54,9 @@ class UniverseProvider:
         self.requested.append(ticker)
         if ticker == "NODATA":
             return pd.DataFrame()
+        if ticker == "^IRX":  # a yield in percent, not a price
+            index = SESSIONS.tz_localize("America/New_York")
+            return pd.DataFrame({"Close": 2.0}, index=index)
         seed = sum(ord(c) for c in ticker)
         rng = np.random.default_rng(seed)
         close = 50 * np.exp(np.cumsum(rng.normal(0.0003, 0.015, len(SESSIONS))))
@@ -122,6 +125,52 @@ def test_pooled_backtest_on_historical_index_members(config_path, tmp_path):
     assert "### Rank IC per year (walk-forward)" in report
     trades = next(line for line in report.splitlines() if line.startswith("| Trades"))
     assert int(trades.split("|")[2]) > 0
+
+
+def test_pooled_backtest_with_learning_to_rank(config_path, tmp_path):
+    args = build_parser().parse_args(
+        [
+            "backtest",
+            "--config", str(config_path),
+            "--universe", "sp500",
+            "--start", "2017-03-01",
+            "--benchmark", "",
+            "--no-log",
+            *POOLED_SETTINGS,
+            "--set", "pooled_objective=lambdarank",
+            "--set", "pooled_relevance_grades=4",
+            "--set", "pooled_lgbm_params={n_estimators: 30, min_child_samples: 20}",
+        ]
+    )
+
+    report = run_backtest_command(args, UniverseProvider(), membership=_membership())
+
+    assert "Learning to rank (LightGBM lambdarank)" in report
+    assert "4 quantile grades" in report
+    trades = next(line for line in report.splitlines() if line.startswith("| Trades"))
+    # Ranker scores have no threshold: the top names are always bought
+    assert int(trades.split("|")[2]) > 0
+
+
+def test_pooled_backtest_with_a_neural_net(config_path, tmp_path):
+    args = build_parser().parse_args(
+        [
+            "backtest",
+            "--config", str(config_path),
+            "--universe", "sp500",
+            "--start", "2017-03-01",
+            "--benchmark", "",
+            "--no-log",
+            *POOLED_SETTINGS,
+            "--set", "pooled_model=mlp",
+            "--set", "pooled_mlp_params={members: 1, max_iter: 3}",
+        ]
+    )
+
+    report = run_backtest_command(args, UniverseProvider(), membership=_membership())
+
+    assert "one neural net" in report
+    assert "### Calibration and threshold" in report
 
 
 def test_pooled_backtest_never_buys_a_ticker_after_it_left_the_index(config_path, tmp_path, monkeypatch):
@@ -209,3 +258,27 @@ def test_price_cache_serves_the_second_load_and_remembers_missing_tickers():
     assert provider.requested == ["T00", "NODATA"]  # nothing downloaded the second time
     assert cache.store[price_cache_key("NODATA", "5y")].empty
     assert second["T00"].index.tz is None
+
+
+def test_feature_rank_screen_holds_the_top_names_by_one_feature(config_path, tmp_path):
+    args = build_parser().parse_args(
+        [
+            "backtest",
+            "--config", str(config_path),
+            "--universe", "sp500",
+            "--start", "2017-03-01",
+            "--benchmark", "",
+            "--no-log",
+            "--strategies", "feature_rank",
+            "--set", "rank_feature=vol_63",
+            "--set", "pooled_top_k=3",
+            "--set", "pooled_horizon=5",
+        ]
+    )
+
+    report = run_backtest_command(args, UniverseProvider(), membership=_membership())
+
+    assert "## Feature screen (feature_rank: vol_63)" in report
+    assert "Rank IC against the 5-session relative return" in report
+    trades = next(line for line in report.splitlines() if line.startswith("| Trades"))
+    assert int(trades.split("|")[2]) > 0
