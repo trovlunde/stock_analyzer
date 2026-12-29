@@ -19,6 +19,7 @@ from stock_analysis.trading.config import (
 )
 from stock_analysis.trading.broker import Broker
 from stock_analysis.trading.broker_config import load_broker_from_env
+from stock_analysis.trading.corporate_actions import SPLIT
 from stock_analysis.trading.cost_models import build_cost_model
 from stock_analysis.trading.decision import (
     DecisionResult,
@@ -34,6 +35,7 @@ from stock_analysis.trading.market_calendar import (
     is_trading_day,
     next_trading_day_after,
 )
+from stock_analysis.trading.paper_broker import PaperBroker
 from stock_analysis.trading.portfolio_metrics import (
     benchmark_relative_return,
     compute_portfolio_metrics,
@@ -168,8 +170,8 @@ def _universe_comparison(
     provider: MarketDataProvider,
 ) -> dict | None:
     """Portfolio return against equal-weight buy-and-hold of its own `tickers` since
-    the first recorded session. Reporting only — a ticker without data is left out,
-    and any other failure is logged and the run carries on."""
+    the first recorded session. Reporting only — a ticker without data is left out
+    and listed under `missing`, and any other failure is logged and the run carries on."""
     if not tickers or len(equity_curve) < 2:
         return None
     try:
@@ -185,7 +187,10 @@ def _universe_comparison(
                 continue
             close = history["Close"]
             closes[ticker] = close.tz_localize(None) if close.index.tz is not None else close
-        return universe_relative_return(equity_curve, closes)
+        comparison = universe_relative_return(equity_curve, closes)
+        if comparison is not None:
+            comparison["missing"] = sorted(set(tickers) - set(comparison["tickers"]))
+        return comparison
     except Exception:
         logger.exception("Universe benchmark comparison failed")
         return None
@@ -357,6 +362,15 @@ def _run_session(
     enabled_positions = [p for p in settings.positions if p.enabled]
     tickers = [p.ticker for p in enabled_positions]
     price_data = _fetch_price_data(tickers, provider)
+
+    # A real broker books dividends and splits itself; the simulator has to be told
+    corporate_actions = (
+        broker.sync_corporate_actions(state, price_data, session_date=today, dry_run=dry_run)
+        if isinstance(broker, PaperBroker)
+        else []
+    )
+    for action in corporate_actions:
+        logger.info("Applied %s", action)
 
     fills = broker.sync_fills(
         state, price_data, session_date=today, dry_run=dry_run
@@ -579,6 +593,8 @@ def _run_session(
     summary = {
         "session_date": today.isoformat(),
         "fills": len(fills),
+        "dividends": sum(a.amount for a in corporate_actions),
+        "splits": sum(a.kind == SPLIT for a in corporate_actions),
         "queued_orders": queued,
         "failed_tickers": failed_tickers,
         "kill_switch_active": kill_switch_active,
@@ -619,6 +635,7 @@ def _run_session(
         portfolio_metrics=portfolio_metrics,
         benchmark_comparison=benchmark_comparison,
         universe_comparison=universe_comparison,
+        corporate_actions=corporate_actions,
     )
 
     logger.info(

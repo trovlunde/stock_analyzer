@@ -1,8 +1,17 @@
+import re
 from datetime import date
 from pathlib import Path
 
+from stock_analysis.trading.corporate_actions import SPLIT, CorporateAction
 from stock_analysis.trading.decision import DecisionResult
 from stock_analysis.trading.fills import FillResult
+
+
+def report_filename(session_date: date, portfolio_name: str) -> str:
+    """One file per portfolio and session, so portfolios run on the same day do not
+    overwrite each other's report."""
+    slug = re.sub(r"[^\w-]+", "-", portfolio_name).strip("-") or "portfolio"
+    return f"{session_date.isoformat()}-{slug}.md"
 
 
 def write_daily_report(
@@ -19,9 +28,10 @@ def write_daily_report(
     portfolio_metrics: dict | None = None,
     benchmark_comparison: dict | None = None,
     universe_comparison: dict | None = None,
+    corporate_actions: list[CorporateAction] | None = None,
 ) -> Path:
     report_dir.mkdir(parents=True, exist_ok=True)
-    path = report_dir / f"{session_date.isoformat()}.md"
+    path = report_dir / report_filename(session_date, portfolio_name)
 
     lines = [
         f"# Paper trading report — {session_date.isoformat()}",
@@ -47,6 +57,20 @@ def write_daily_report(
             )
     else:
         lines.append("- None")
+
+    if corporate_actions:
+        lines.extend(["", "## Dividends & splits"])
+        for action in corporate_actions:
+            if action.kind == SPLIT:
+                lines.append(
+                    f"- {action.ticker}: split, {action.value:g} new shares per old share "
+                    f"({action.ex_date}), now {action.shares:g} shares"
+                )
+            else:
+                lines.append(
+                    f"- {action.ticker}: dividend ${action.amount:,.2f} "
+                    f"({action.shares:g} shares x ${action.value:g}, ex-date {action.ex_date})"
+                )
 
     lines.extend(["", "## Signals & decisions"])
     for ticker, decision in decisions:
@@ -97,6 +121,7 @@ def write_daily_report(
 
     if universe_comparison is not None:
         tickers = universe_comparison["tickers"]
+        missing = universe_comparison.get("missing")
         lines.extend(
             [
                 "",
@@ -104,6 +129,11 @@ def write_daily_report(
                 "",
                 f"- Since: {universe_comparison['since']}",
                 f"- Tickers: {len(tickers)} ({', '.join(tickers)})",
+                *(
+                    [f"- Left out, no price on the first date: {', '.join(missing)}"]
+                    if missing
+                    else []
+                ),
                 f"- Portfolio: {universe_comparison['portfolio_return']:+.2%}",
                 f"- Universe: {universe_comparison['universe_return']:+.2%}",
                 f"- Difference: {universe_comparison['excess_return'] * 100:+.2f} percentage points",
