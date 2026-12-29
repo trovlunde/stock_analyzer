@@ -12,17 +12,19 @@ _default_provider = YFinanceProvider()
 def significant_change_returns(prices: pd.DataFrame, threshold: float = 0.03) -> pd.DataFrame:
     """Days whose close moved more than `threshold`, with the returns around them.
 
-    The next day / week / month returns run from the close of the day of the move
-    to the close 1 / 5 / 21 trading days later, so they leave the move itself out.
-    They are NaN when that later close does not exist yet.
+    Neither side includes the move itself. The prior day / week / month returns
+    cover the 1 / 5 / 21 trading days up to the close before the move; the next
+    ones run from the close of the day of the move to the close 1 / 5 / 21 trading
+    days later. They are NaN when a close they need does not exist.
     """
     close = prices['Close']
     daily = close.pct_change(fill_method=None)
+    before = close.shift(1)
     columns = pd.DataFrame({
         'return': daily,
         'prior_day_return': daily.shift(1),
-        'prior_week_return': close.pct_change(periods=5, fill_method=None),
-        'prior_month_return': close.pct_change(periods=21, fill_method=None),
+        'prior_week_return': before / close.shift(6) - 1,
+        'prior_month_return': before / close.shift(22) - 1,
         'next_day_return': close.shift(-1) / close - 1,
         'next_week_return': close.shift(-5) / close - 1,
         'next_month_return': close.shift(-21) / close - 1,

@@ -35,6 +35,16 @@ def test_next_returns_start_at_the_close_of_the_move():
     assert move["next_month_return"] == pytest.approx(1.02 * 1.01 * 1.02 - 1)
 
 
+def test_prior_returns_end_at_the_close_before_the_move():
+    # Row 25 is the first day of the prior week, row 9 of the prior month
+    prices = _prices({8: 0.02, 9: 0.01, 24: 0.02, 25: 0.01, 29: 0.02, 30: -0.05})
+    move = sp500_mod.significant_change_returns(prices).iloc[0]
+
+    assert move["prior_day_return"] == pytest.approx(0.02)
+    assert move["prior_week_return"] == pytest.approx(1.01 * 1.02 - 1)
+    assert move["prior_month_return"] == pytest.approx(1.01 * 1.02 * 1.01 * 1.02 - 1)
+
+
 def test_next_returns_are_missing_until_the_later_close_exists():
     moves = sp500_mod.significant_change_returns(_prices({57: 0.04}))
 
