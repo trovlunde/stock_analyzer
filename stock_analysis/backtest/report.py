@@ -1,9 +1,17 @@
 """Backtest report formatting and the log of every configuration tried."""
 
 import json
+from collections.abc import Iterable
+from datetime import date, timedelta
 from pathlib import Path
 
+from stock_analysis.backtest.metrics import TRADING_DAYS_PER_YEAR
+
 DEFAULT_RUN_LOG = Path("data/backtests/runs.jsonl")
+
+# Two runs are tries at the same thing when this share of their tickers and of
+# their period is common to both
+SAME_EXPERIMENT_OVERLAP = 0.9
 
 _ROWS = [
     ("Total return", "total_return", "pct"),
@@ -81,15 +89,73 @@ def append_run(record: dict, path: Path = DEFAULT_RUN_LOG) -> None:
         handle.write(json.dumps(record, sort_keys=True) + "\n")
 
 
-def logged_runs(experiment: str, path: Path = DEFAULT_RUN_LOG) -> list[dict]:
-    """Earlier runs of the same experiment (same tickers and dates)."""
+def _overlap(first: tuple[date, date], second: tuple[date, date]) -> float:
+    """Days in both periods as a share of the days in either."""
+    shared = (min(first[1], second[1]) - max(first[0], second[0])).days + 1
+    combined = (max(first[1], second[1]) - min(first[0], second[0])).days + 1
+    return max(shared, 0) / combined
+
+
+def _logged_period(record: dict) -> tuple[date, date] | None:
+    """First and last session of a logged run, or None if they cannot be told.
+
+    Runs logged before the sessions were recorded only have the dates as typed,
+    so the end falls back to the day of the run and the start is worked out from
+    the number of daily returns.
+    """
+    if "first_session" in record:
+        return (
+            date.fromisoformat(record["first_session"]),
+            date.fromisoformat(record["last_session"]),
+        )
+    try:
+        _, typed_start, typed_end, _ = record["experiment"].split("|")
+        last = date.fromisoformat(typed_end or record["timestamp"][:10])
+        if record.get("returns"):
+            years = len(record["returns"]) / TRADING_DAYS_PER_YEAR
+            return last - timedelta(days=round(years * 365.25)), last
+        return (date.fromisoformat(typed_start), last) if typed_start else None
+    except (KeyError, ValueError):
+        return None
+
+
+def logged_runs(
+    experiment: str,
+    path: Path = DEFAULT_RUN_LOG,
+    *,
+    tickers: Iterable[str],
+    first_session: date,
+    last_session: date,
+) -> list[dict]:
+    """Earlier runs of the same experiment.
+
+    That is every run with the same `experiment` string, plus those whose tickers
+    and period both overlap by at least `SAME_EXPERIMENT_OVERLAP`. The same test
+    can be typed in several ways (`--period 10y` or explicit dates), its last
+    session moves when no end is given, and Yahoo does not return the same tickers
+    every time; none of that makes it a fresh first try.
+    """
     if not path.exists():
         return []
+    wanted = set(tickers)
+    period = (first_session, last_session)
     runs = []
     for line in path.read_text(encoding="utf-8").splitlines():
         if not line.strip():
             continue
         record = json.loads(line)
-        if record.get("experiment") == experiment:
-            runs.append(record)
+        logged = record.get("experiment")
+        if logged is None:
+            continue
+        if logged != experiment:
+            logged_tickers = set(logged.split("|")[0].split(","))
+            shared = len(wanted & logged_tickers) / len(wanted | logged_tickers)
+            logged_period = _logged_period(record)
+            if (
+                shared < SAME_EXPERIMENT_OVERLAP
+                or logged_period is None
+                or _overlap(period, logged_period) < SAME_EXPERIMENT_OVERLAP
+            ):
+                continue
+        runs.append(record)
     return runs

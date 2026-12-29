@@ -537,12 +537,15 @@ def run_backtest_command(
         default=str,
     )
     log_path = Path(args.run_log)
+    first_day, last_day = sessions[0].date(), sessions[-1].date()
     sharpe = daily_sharpe(strategy_returns)
     if not args.no_log:
         append_run(
             {
                 "timestamp": datetime.now(timezone.utc).isoformat(),
                 "experiment": experiment,
+                "first_session": first_day.isoformat(),
+                "last_session": last_day.isoformat(),
                 "config_key": config_key,
                 "engine_version": ENGINE_VERSION,
                 "daily_sharpe": sharpe,
@@ -555,7 +558,13 @@ def run_backtest_command(
             log_path,
         )
     # One trial per distinct configuration: re-running the same one is not a new try
-    earlier_runs = logged_runs(experiment, log_path)
+    earlier_runs = logged_runs(
+        experiment,
+        log_path,
+        tickers=price_data,
+        first_session=first_day,
+        last_session=last_day,
+    )
     trials = {
         run["config_key"]: run["daily_sharpe"]
         for run in earlier_runs
@@ -565,12 +574,18 @@ def run_backtest_command(
         trials[config_key] = sharpe
     deflated = deflated_sharpe_ratio(strategy_returns, list(trials.values()))
 
-    # Same experiment means same sessions; a different length means the price
-    # history has moved on since that run, so it cannot be lined up day for day
+    # Only runs over exactly the same sessions can be lined up day for day. Runs
+    # logged before the sessions were recorded are matched as typed and by length.
     trial_returns = {
         run["config_key"]: run["returns"]
         for run in earlier_runs
         if len(run.get("returns") or []) == len(strategy_returns)
+        and (
+            (run["first_session"], run["last_session"])
+            == (first_day.isoformat(), last_day.isoformat())
+            if "first_session" in run
+            else run["experiment"] == experiment
+        )
     }
     trial_returns[config_key] = list(strategy_returns)
     overfitting = probability_of_backtest_overfitting(list(trial_returns.values()))

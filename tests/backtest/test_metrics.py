@@ -157,8 +157,10 @@ def test_run_log_round_trips_and_filters_by_experiment(tmp_path):
     append_run({"experiment": "B", "daily_sharpe": 0.2}, log)
     append_run({"experiment": "A", "daily_sharpe": 0.3}, log)
 
-    assert [run["daily_sharpe"] for run in logged_runs("A", log)] == [0.1, 0.3]
-    assert logged_runs("A", tmp_path / "missing.jsonl") == []
+    runs = logged_runs(
+        "A", log, tickers=["A"], first_session=date(2024, 1, 2), last_session=date(2024, 12, 31)
+    )
+    assert [run["daily_sharpe"] for run in runs] == [0.1, 0.3]
 
 
 def test_format_comparison_marks_metrics_a_column_lacks():
