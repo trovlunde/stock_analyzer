@@ -34,7 +34,7 @@ def linear_reg_sig_days(filter_consecutive=True, show_filtered=False):
                                         'Prior Week vs Significant Change',
                                         'Prior Month vs Significant Change'))
 
-    periods = ['prior_day_return', 'prior_week_return', 'prior_month_return']
+    periods = ['prior_day_return', 'prior_5day_return', 'prior_month_return']
 
     for i, period in enumerate(periods, 1):
         # Calculate linear regression

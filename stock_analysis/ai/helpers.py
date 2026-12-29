@@ -145,7 +145,11 @@ def get_quarterly_balance_sheet(ticker: str, provider=None) -> pd.DataFrame:
 
 
 def get_significant_changes(data, filter_consecutive=False, filter_return=0.03):
-    """Get significant price changes from the data."""
+    """Get significant price changes from the data.
+
+    The prior day / 5-day / month returns cover the 1 / 5 / 21 trading days up to
+    the close before the move, so they leave the move itself out.
+    """
     # Calculate returns first
     data = data.copy()
     if 'return' not in data.columns:
@@ -153,9 +157,9 @@ def get_significant_changes(data, filter_consecutive=False, filter_return=0.03):
 
     significant_changes = data[abs(data['return']) > filter_return].copy()
     significant_changes['prior_day_return'] = data['return'].shift(1)
-    significant_changes['prior_5day_return'] = data['return'].shift(5)
-    significant_changes['prior_month_return'] = data['Close'].pct_change(
-        periods=21, fill_method=None)
+    close_before = data['Close'].shift(1)
+    significant_changes['prior_5day_return'] = close_before / data['Close'].shift(6) - 1
+    significant_changes['prior_month_return'] = close_before / data['Close'].shift(22) - 1
     significant_changes['RSI_5d'] = RSI(data, window=5)
 
     # Calculate time since last significant change
