@@ -76,7 +76,7 @@ flowchart TB
 | `stock_analysis/cli/` | Non-interactive CLIs (`evaluate_models`, `backtest`, `qvm`, `retrain`, `filing_scores`, `universe`, `risk`) |
 | `stock_analysis/web/` | Flask app and templates |
 | `stock_analysis/research/` | Interactive CLI and exploratory analysis modules |
-| `stock_analysis/ai/` | ML models, classifiers, valuation; `ai/cross_sectional/` holds the pooled LightGBM model (features, labels, walk-forward fitting, calibration, champion/challenger); `ai/fundamentals/point_in_time.py` holds EDGAR fundamentals as known on a date |
+| `stock_analysis/ai/` | ML models, classifiers, valuation; `ai/cross_sectional/` holds the pooled model, LightGBM or a small neural net (features, labels, walk-forward fitting, calibration, champion/challenger); `ai/fundamentals/point_in_time.py` holds EDGAR fundamentals as known on a date |
 | `stock_analysis/market_data/index_membership.py` | Historical S&P 500 members rebuilt from the Wikipedia change log |
 | `stock_analysis/diagnostics/` | Opt-in time-series diagnostics (statsmodels) |
 | `config/` | Runtime YAML (e.g. `portfolio.yaml`) |

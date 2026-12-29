@@ -236,6 +236,33 @@ Probability of backtest overfitting over the four: 40 %.
 - **Survivorship flatters exactly this bet.** About a third of the 2007 members have no Yahoo prices, and those are mostly companies that were later delisted, which is where volatile losers end up (O6). A high-volatility tilt on the survivors looks better than it was.
 - Not adopted, and not run on 2016–2026: there is no winner to confirm. Next, if this line is continued: neutralise the target so a style tilt cannot win. One option is to grade forward returns divided by each stock's volatility. Another is to rank within volatility buckets. Then judge on rank IC first and backtest returns second.
 
+**Neural net in the pooled model (2026-12-29).** `--set pooled_model=mlp` replaces LightGBM with the average of five small neural nets (32 and 16 units). Rows, features, label, purge, calibration and threshold are the same. Full S&P 500 history, 2007-03-01 to 2016-11-09, 20-session horizon, top 10, `--no-kill-switch`. The net's settings were fixed before the run and not tuned.
+
+Ranking skill was the test chosen beforehand. Scores are averaged over three seeds per model; the intervals are 95 % block-bootstrap intervals (60-session blocks):
+
+| | LightGBM | Neural net | Difference (net − LightGBM) |
+|---|---:|---:|---:|
+| Rank IC | −0.008 (−0.043 to 0.024) | −0.005 (−0.043 to 0.034) | 0.003 (−0.014 to 0.019) |
+| Rank IC with 63-day volatility held constant | −0.004 (−0.021 to 0.012) | −0.000 (−0.022 to 0.021) | 0.004 (−0.010 to 0.019) |
+| Top 10 vs universe, per 20 sessions, before costs | 0.76 % (−0.02 % to 1.59 %) | 0.07 % (−0.74 % to 0.90 %) | −0.69 % (−1.41 % to −0.00 %) |
+| Volatility percentile of the top 10 | 91st | 90th | |
+
+Backtest after costs, one seed each:
+
+| | LightGBM | Neural net | Buy & hold (members) | SPY |
+|---|---:|---:|---:|---:|
+| CAGR | 6.72 % | 8.08 % | 8.43 % | 6.76 % |
+| Sharpe | 0.37 | 0.43 | 0.46 | 0.39 |
+| Max drawdown | −48.02 % | −40.11 % | −54.08 % | −55.19 % |
+| Turnover / cost drag | 21.2×/yr / 16.4 % | 25.7×/yr / 20.6 % | — | — |
+| Resamples where Sharpe beats members buy & hold | 36 % | 47 % | — | — |
+
+- **Neither model ranks stocks better than chance, and the net does not beat LightGBM at it.** Their rankings are also much alike (rank correlation 0.81), and averaging the two does not help (rank IC −0.006).
+- **The net's higher backtest Sharpe is not evidence of skill.** Its top 10 did no better than the universe. The gap is small, comes from one seed, and about half the money sits in cash in both runs.
+- Both models mostly pick volatile stocks, as the ranker did.
+- Not adopted, and not run on 2016–2026. The limit is what the price features contain, not the type of model, which supports spending the effort on fundamentals (O2) and text (O7).
+- The classifier's figures differ from the learning-to-rank table above (CAGR 9.62 % there): that run used the engine from before ended holdings were paid out and cash earned interest, and its Sharpe was not measured above the T-bill rate. The price data and member list may also have changed since.
+
 ### Role of LLMs
 
 Decided 2026-12-28: use an LLM as a source of features, not as the trader.
@@ -404,7 +431,7 @@ Still open: slippage is a flat 0.05 %. That is fine for liquid ETFs. For wide st
 | O1 | Fix re-entry after a trailing stop. Today the stop level trails the 63-day high whatever the entry was, and re-entry is allowed as soon as the price is back above it, so a state-based signal churns (12 % cost drag). Options: a cool-down after a stop-out, or re-entry only on a new N-day high. Test on 2007–2016 only. | Small | Stops are opt-in; nothing live uses them |
 | O3 | Review the two paper portfolios after six and twelve months against SPY and their own universes, using the benchmark section of the daily report. This is the only test period nothing has been tuned on. | Small, recurring | From 2026-11 |
 | O4 | Decide whether to keep the no-trade band (`trend_entry_threshold: 0.02`, `trend_exit_threshold: -0.02`) in the ETF config: half the trades and cost for the same result on 2007–2016. Not yet run on 2016–2026. | Small | |
-| O5 | Pooled model follow-ups. The learning-to-rank spike (Phase 3, 2026-11-12) did not replace the classifier: on the full index with a 20-session horizon, both have a rank IC at or below zero, and the ranker's return is a volatility tilt that a one-feature screen matches. What is left: a volatility-neutral target (forward return divided by volatility, or ranks within volatility buckets), and triple-barrier labels. The model is calibrated but has shown no ranking edge that survives costs. | Medium | `retrain-pooled` exists, but nothing reads the saved model |
+| O5 | Pooled model follow-ups. A neural net on the same features (Phase 3, 2026-12-29) did not rank better than LightGBM either. The learning-to-rank spike (Phase 3, 2026-11-12) did not replace the classifier: on the full index with a 20-session horizon, both have a rank IC at or below zero, and the ranker's return is a volatility tilt that a one-feature screen matches. What is left: a volatility-neutral target (forward return divided by volatility, or ranks within volatility buckets), and triple-barrier labels. The model is calibrated but has shown no ranking edge that survives costs. | Medium | `retrain-pooled` exists, but nothing reads the saved model |
 | O6 | Price history for delisted companies. Yahoo has none for about a third of past S&P 500 members, so survivorship bias remains before 2017 (61–71 % coverage). Needs another data source. | Medium | Data source to be found |
 
 After these: judge the text scores against QVM once there is enough live data, then meta-labeling on top of `trend_state`.

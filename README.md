@@ -188,6 +188,8 @@ uv run stock-analysis-evaluate backtest --config config/research-pooled.yaml \
   --no-kill-switch
 ```
 
+**Neural net instead of LightGBM:** `--set pooled_model=mlp` trains a small neural net on the same rows, features and label, with the same calibration and threshold, so the two can be compared directly. It is the average of five scikit-learn MLPs (32 and 16 units) that differ only in their random start. `pooled_mlp_params` overrides its settings (for example `--set "pooled_mlp_params={members: 10, max_iter: 5}"`), and `--set pooled_seed=1` changes the random start of either model. It works with the `binary` objective only. The importance table then shows how much shuffling each feature changes the predicted probability.
+
 **Learning to rank:** `--set pooled_objective=lambdarank` swaps the classifier for a LightGBM ranker. Each date is one query; the target is the stock's forward-return quantile within that date (`pooled_relevance_grades`, 5 by default), and the model is trained to get the order right, weighting the top of the list most. The features, label horizon, purge and retraining schedule are the same as for the classifier. Ranker scores only mean something as an order within a date. That means no calibration and no entry threshold: the top `pooled_top_k` names are always bought. A validation fold only adds a rank-IC line to the report, so `pooled_validation_sessions=0` lets the model train on the most recent year as well. `pooled_lgbm_params` overrides LightGBM settings (for example `--set "pooled_lgbm_params={lambdarank_truncation_level: 30}"`).
 
 ```bash

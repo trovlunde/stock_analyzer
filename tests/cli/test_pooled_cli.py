@@ -152,6 +152,27 @@ def test_pooled_backtest_with_learning_to_rank(config_path, tmp_path):
     assert int(trades.split("|")[2]) > 0
 
 
+def test_pooled_backtest_with_a_neural_net(config_path, tmp_path):
+    args = build_parser().parse_args(
+        [
+            "backtest",
+            "--config", str(config_path),
+            "--universe", "sp500",
+            "--start", "2017-03-01",
+            "--benchmark", "",
+            "--no-log",
+            *POOLED_SETTINGS,
+            "--set", "pooled_model=mlp",
+            "--set", "pooled_mlp_params={members: 1, max_iter: 3}",
+        ]
+    )
+
+    report = run_backtest_command(args, UniverseProvider(), membership=_membership())
+
+    assert "one neural net" in report
+    assert "### Calibration and threshold" in report
+
+
 def test_pooled_backtest_never_buys_a_ticker_after_it_left_the_index(config_path, tmp_path, monkeypatch):
     import stock_analysis.backtest.engine as engine_mod
 

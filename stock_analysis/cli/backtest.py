@@ -177,7 +177,7 @@ register_backtest_strategy(FEATURE_RANK, _build_feature_rank)
 
 
 def _build_ml_pooled(context: StrategyBuildContext) -> SignalStrategy:
-    """One LightGBM model for the whole universe, retrained as history unfolds.
+    """One pooled model for the whole universe, retrained as history unfolds.
 
     Parameters (strategy params, so `--set pooled_horizon=5` works):
     `pooled_horizon` (10 sessions), `pooled_top_k` (10), `pooled_exit_rank`
@@ -186,7 +186,10 @@ def _build_ml_pooled(context: StrategyBuildContext) -> SignalStrategy:
     `pooled_min_picks` (100), `pooled_min_train_sessions` (252), `pooled_seed` (0),
     `pooled_objective` (`binary`, or `lambdarank` for learning to rank),
     `pooled_relevance_grades` (5, lambdarank only), `pooled_lgbm_params` (a
-    mapping merged over the LightGBM defaults).
+    mapping merged over the LightGBM defaults), `pooled_model` (`lightgbm`, or
+    `mlp` for a small averaged neural net, binary objective only),
+    `pooled_mlp_params` (a mapping merged over the net's defaults; `members` is
+    the number of nets averaged).
     """
     from stock_analysis.ai.cross_sectional import (
         PooledConfig,
@@ -219,6 +222,8 @@ def _build_ml_pooled(context: StrategyBuildContext) -> SignalStrategy:
         objective=str(params.get("pooled_objective", "binary")),
         relevance_grades=int(params.get("pooled_relevance_grades", 5)),
         lgbm_params=dict(params.get("pooled_lgbm_params") or {}),
+        model_type=str(params.get("pooled_model", "lightgbm")),
+        mlp_params=dict(params.get("pooled_mlp_params") or {}),
     )
 
     dataset = _pooled_dataset(context, config.horizon, config.train_sessions)

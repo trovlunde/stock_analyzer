@@ -1,4 +1,4 @@
-"""One pooled LightGBM model for the whole universe, retrained as history unfolds.
+"""One pooled model for the whole universe, retrained as history unfolds.
 
 `fit_pooled_model` trains on the rows whose labels were complete at a given
 session, holds the most recent part back as a validation fold, calibrates the
@@ -35,6 +35,10 @@ Objectives (`PooledConfig.objective`):
   most weight on the top. Its scores are only meaningful as an order within a
   date: there is no calibrator and no threshold, and the validation fold is used
   only to report rank IC and top-k return.
+
+Model types (`PooledConfig.model_type`): `lightgbm` (default), or `mlp`, a small
+averaged neural net (`neural.py`) for the `binary` objective. Everything around
+the model - rows, purge, calibration, threshold - is the same for both.
 """
 
 from __future__ import annotations
@@ -47,6 +51,7 @@ from lightgbm import LGBMClassifier, LGBMRanker
 from sklearn.isotonic import IsotonicRegression
 
 from .features import feature_names
+from .neural import PooledNet, fit_pooled_net
 
 # Shallow, heavily regularised trees: the signal is weak and the rows of one
 # date are far from independent, so anything flexible fits noise.
@@ -67,6 +72,7 @@ DEFAULT_LGBM_PARAMS: dict = {
 }
 DEFAULT_THRESHOLD_QUANTILES = (0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8)
 OBJECTIVES = ("binary", "lambdarank")
+MODEL_TYPES = ("lightgbm", "mlp")
 # Keeps the order of the raw model score among stocks that the (step-shaped)
 # isotonic calibrator maps to the same probability
 _TIE_BREAK = 1e-6
@@ -98,10 +104,17 @@ class PooledConfig:
     objective: str = "binary"
     # lambdarank: forward-return quantile buckets per date (0 = worst)
     relevance_grades: int = 5
+    # "lightgbm" or "mlp" (small averaged neural net, binary objective only)
+    model_type: str = "lightgbm"
+    mlp_params: dict = field(default_factory=dict)
 
     def __post_init__(self):
         if self.objective not in OBJECTIVES:
             raise ValueError(f"objective must be one of {OBJECTIVES} (got {self.objective!r})")
+        if self.model_type not in MODEL_TYPES:
+            raise ValueError(f"model_type must be one of {MODEL_TYPES} (got {self.model_type!r})")
+        if self.model_type == "mlp" and self.is_ranker:
+            raise ValueError("model_type 'mlp' supports only the 'binary' objective")
         if self.relevance_grades < 2:
             raise ValueError("relevance_grades must be at least 2")
 
@@ -131,6 +144,15 @@ class PooledDataset:
 
     def dates(self, rows: slice) -> np.ndarray:
         return self.position[rows]
+
+    def tickers(self, rows: slice) -> pd.Index:
+        """Tickers of `rows`, as an index of its own.
+
+        Not `index.get_level_values("ticker")[rows]`: that builds the ticker of
+        every row in the panel, and the slice keeps all of it in memory for as
+        long as the scores labelled with it are kept.
+        """
+        return self.index.levels[1].take(self.index.codes[1][rows])
 
 
 def make_dataset(
@@ -332,14 +354,15 @@ def brier_score(probability: np.ndarray, label: np.ndarray) -> float | None:
     return float(np.mean((probability[known] - label[known]) ** 2))
 
 
-def _positive_probability(model: LGBMClassifier | LGBMRanker, X: np.ndarray) -> np.ndarray:
-    """Probability of the positive class, straight from the booster (for a
-    ranker: its raw ranking score).
+def _positive_probability(model: LGBMClassifier | LGBMRanker | PooledNet, X: np.ndarray) -> np.ndarray:
+    """Probability of the positive class (for a ranker: its raw ranking score).
 
-    Same numbers as `model.predict_proba(X)[:, 1]` for a binary model, without
+    LightGBM is read straight from the booster: same numbers as `model.predict_proba(X)[:, 1]` for a binary model, without
     the scikit-learn input check that warns on every call ("X does not have
     valid feature names") when a model fitted on a plain array is given one.
     """
+    if isinstance(model, PooledNet):
+        return model.positive_probability(X)
     return model.booster_.predict(X)
 
 
@@ -350,7 +373,7 @@ class FittedPooledModel:
     For a `lambdarank` model there is no calibrator, the threshold is zero,
     `score` is the raw ranking score and `probability` is NaN."""
 
-    model: LGBMClassifier | LGBMRanker
+    model: LGBMClassifier | LGBMRanker | PooledNet
     calibrator: IsotonicRegression | None
     threshold: float
     features: list[str]
@@ -359,8 +382,10 @@ class FittedPooledModel:
     trained_at: pd.Timestamp  # session the model was fitted for
     trained_through: pd.Timestamp  # date of the newest labelled row it used
     train_rows: int
-    importance: pd.Series  # share of total split gain per feature
-    contribution: pd.Series  # mean |contribution| to the raw score per feature
+    # LightGBM: share of total split gain, and mean |contribution| to the raw score.
+    # Neural net: share of, and mean, absolute probability change when shuffled
+    importance: pd.Series
+    contribution: pd.Series
     validation: dict = field(default_factory=dict)
     objective: str = "binary"
 
@@ -392,13 +417,26 @@ class FittedPooledModel:
         return calibrated + _TIE_BREAK * raw - self.threshold
 
 
-def _importances(model: LGBMClassifier | LGBMRanker, X: np.ndarray, names: list[str], sample: int, seed: int):
-    booster = model.booster_
-    gain = np.asarray(booster.feature_importance(importance_type="gain"), dtype=float)
-    total = gain.sum()
-    importance = pd.Series(gain / total if total > 0 else gain, index=names)
+def _shares(values: np.ndarray, names: list[str]) -> pd.Series:
+    total = values.sum()
+    return pd.Series(values / total if total > 0 else values, index=names)
+
+
+def _importances(
+    model: LGBMClassifier | LGBMRanker | PooledNet,
+    X: np.ndarray,
+    names: list[str],
+    sample: int,
+    seed: int,
+):
     if len(X) > sample:
         X = X[np.random.default_rng(seed).choice(len(X), size=sample, replace=False)]
+    if isinstance(model, PooledNet):
+        effect = model.permutation_effect(X, seed)
+        return _shares(effect, names), pd.Series(effect, index=names)
+    booster = model.booster_
+    gain = np.asarray(booster.feature_importance(importance_type="gain"), dtype=float)
+    importance = _shares(gain, names)
     # LightGBM's own SHAP values: one column per feature plus the expected value
     contributions = booster.predict(X, pred_contrib=True)[:, :-1]
     return importance, pd.Series(np.abs(contributions).mean(axis=0), index=names)
@@ -429,6 +467,8 @@ def fit_pooled_model(
             relevance_grades(dataset.rel_return[train][labelled], dates, config.relevance_grades),
             group=query_sizes(dates),
         )
+    elif config.model_type == "mlp":
+        model = fit_pooled_net(X, y, config.seed, config.mlp_params)
     else:
         model = LGBMClassifier(**params)
         model.fit(X, y)
@@ -567,7 +607,7 @@ class PooledModelScoreProvider:
         rows = self.dataset.rows(position, position)
         if model is not None and rows.stop > rows.start:
             X = self.dataset.X[rows]
-            tickers = self.dataset.index.get_level_values("ticker")[rows]
+            tickers = self.dataset.tickers(rows)
             scores = pd.Series(model.score(X), index=tickers, name="score")
             self.history[self.dataset.calendar[position]] = pd.DataFrame(
                 {"score": scores.to_numpy(), "probability": model.probability(X)}, index=tickers

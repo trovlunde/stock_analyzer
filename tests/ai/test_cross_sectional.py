@@ -390,6 +390,117 @@ def test_ranker_finds_a_planted_momentum_signal(dataset):
     assert "Calibration" not in sections
 
 
+def test_kept_scores_do_not_hold_the_whole_panel_in_memory(dataset):
+    """Every session's scores are kept for the report, so each must own only its rows."""
+    from stock_analysis.ai.cross_sectional.screen import FeatureScoreProvider
+
+    rows = dataset.rows(600, 600)
+    expected = dataset.index.get_level_values("ticker")[rows]
+    session = dataset.calendar[600]
+    for provider in (
+        PooledModelScoreProvider(dataset, _config()),
+        FeatureScoreProvider(dataset, "vol_63"),
+    ):
+        labels = provider.scores_on(session).index
+        assert list(labels) == list(expected)
+        base = labels.to_numpy()
+        while getattr(base, "base", None) is not None:
+            base = base.base
+        assert len(base) <= len(expected)
+
+
+# --- neural net ----------------------------------------------------------------
+
+FAST_NET = {"members": 2, "max_iter": 5, "hidden_layer_sizes": (8,), "batch_size": 200}
+
+
+def _net_config(**overrides):
+    return _config(model_type="mlp", mlp_params=FAST_NET, **overrides)
+
+
+def test_net_goes_through_the_same_window_calibration_and_threshold(dataset):
+    trees = fit_pooled_model(dataset, 600, _config())
+    net = fit_pooled_model(dataset, 600, _net_config())
+    X = dataset.X[dataset.rows(600, 600)]
+
+    assert net.window == trees.window
+    assert net.train_rows == trees.train_rows
+    assert net.calibrator is not None
+    assert set(net.validation) == set(trees.validation)
+    assert ((net.probability(X) >= 0) & (net.probability(X) <= 1)).all()
+    assert net.importance.sum() == pytest.approx(1.0)
+
+
+def test_net_is_reproducible_for_a_seed(dataset):
+    X = dataset.X[dataset.rows(600, 600)]
+    first, again, other = (
+        fit_pooled_model(dataset, 600, _net_config(seed=seed)).raw_probability(X)
+        for seed in (0, 0, 1)
+    )
+    np.testing.assert_array_equal(first, again)
+    assert not np.allclose(first, other)
+
+
+def test_net_does_not_use_labels_after_the_decision(dataset):
+    import dataclasses
+
+    position = 600
+    label, rel_return = dataset.label.copy(), dataset.rel_return.copy()
+    unknown = dataset.position > position - 5  # horizon 5: not complete yet
+    label[unknown] = 1 - label[unknown]
+    rel_return[unknown] = 9.0
+    changed = dataclasses.replace(dataset, label=label, rel_return=rel_return)
+    X = dataset.X[dataset.rows(position, position)]
+
+    np.testing.assert_array_equal(
+        fit_pooled_model(dataset, position, _net_config()).score(X),
+        fit_pooled_model(changed, position, _net_config()).score(X),
+    )
+
+
+def test_net_fills_missing_values_and_clips_extremes():
+    from stock_analysis.ai.cross_sectional.neural import fit_pooled_net
+
+    rng = np.random.default_rng(0)
+    X = rng.uniform(size=(600, 3)).astype(np.float32)
+    y = (X[:, 0] > 0.8).astype(float)
+    X[::7, 1] = np.nan
+    X[:, 2] = np.nan  # never observed in training
+    net = fit_pooled_net(X, y, seed=0, params=FAST_NET)
+
+    row = np.array([[0.5, np.nan, np.nan]], dtype=np.float32)
+    filled = np.array([[0.5, net.median[1], 0.0]], dtype=np.float32)
+    np.testing.assert_allclose(
+        net.positive_probability(row), net.positive_probability(filled), rtol=1e-5
+    )
+    far, further = (np.array([[v, 0.5, 0.0]], dtype=np.float32) for v in (1e3, 1e6))
+    np.testing.assert_array_equal(net.positive_probability(far), net.positive_probability(further))
+
+
+def test_net_finds_a_planted_momentum_signal(dataset):
+    provider = PooledModelScoreProvider(
+        dataset, _net_config(retrain_every=100)
+    )
+    for position in range(400, 690):
+        provider.scores_on(dataset.calendar[position])
+
+    predictions = pd.concat(provider.history, names=["date", "ticker"])
+    realised = pd.Series(dataset.rel_return, index=dataset.index).reindex(predictions.index)
+    ic = predictions["score"].groupby(level="date").corr(realised.groupby(level="date").rank())
+    assert ic.mean() > 0.05
+
+    sections = "\n".join(pooled_report_sections(provider))
+    assert "neural net" in sections and "LightGBM" not in sections
+    assert "Share of shuffle effect" in sections
+
+
+def test_net_rejects_unsupported_settings():
+    with pytest.raises(ValueError, match="model_type"):
+        _config(model_type="transformer")
+    with pytest.raises(ValueError, match="binary"):
+        _net_config(objective="lambdarank")
+
+
 # --- champion / challenger ------------------------------------------------------
 
 

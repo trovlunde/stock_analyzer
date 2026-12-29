@@ -37,7 +37,7 @@ class FeatureScoreProvider:
         if rows.stop <= rows.start:
             return None
         values = self.dataset.X[rows, self._column].astype(float)
-        tickers = self.dataset.index.get_level_values("ticker")[rows]
+        tickers = self.dataset.tickers(rows)
         scores = pd.Series(-values if self.ascending else values, index=tickers, name="score")
         self.history[self.dataset.calendar[position]] = scores
         return scores

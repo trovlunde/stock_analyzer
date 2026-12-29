@@ -122,6 +122,7 @@ def pooled_report_sections(provider: PooledModelScoreProvider) -> list[str]:
         return lines + ["- The model was never trained (too little history before the run)."]
 
     first, last = provider.fits[0], provider.fits[-1]
+    is_net = config.model_type == "mlp"
     if config.is_ranker:
         label_line = (
             f"- Learning to rank (LightGBM lambdarank): each date is one query, relevance "
@@ -130,9 +131,10 @@ def pooled_report_sections(provider: PooledModelScoreProvider) -> list[str]:
         )
         held_out = "held out to report validation rank IC; no calibration or threshold"
     else:
+        kind = "neural net (average of several small MLPs)" if is_net else "LightGBM model"
         label_line = (
             f"- Label: top quintile of {config.horizon}-session forward return among the "
-            f"date's universe members; one LightGBM model for all tickers"
+            f"date's universe members; one {kind} for all tickers"
         )
         held_out = "held out for calibration and the threshold"
     lines += [
@@ -147,7 +149,9 @@ def pooled_report_sections(provider: PooledModelScoreProvider) -> list[str]:
         "",
         "### Feature importance (mean over fits)",
         "",
-        "| Feature | Gain share | Std over fits | Mean abs. contribution |",
+        "| Feature | Share of shuffle effect | Std over fits | Mean abs. probability change |"
+        if is_net
+        else "| Feature | Gain share | Std over fits | Mean abs. contribution |",
         "|---|---:|---:|---:|",
     ]
     for name, row in importance_table(provider).iterrows():
