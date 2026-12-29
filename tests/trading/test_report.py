@@ -4,6 +4,7 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
+from stock_analysis.trading.corporate_actions import CorporateAction
 from stock_analysis.trading.report import write_daily_report
 
 
@@ -81,3 +82,49 @@ def test_write_daily_report_shows_return_against_benchmark(tmp_path):
 def test_write_daily_report_without_benchmark_has_no_benchmark_section(tmp_path):
     path = write_daily_report(**_base_kwargs(tmp_path))
     assert "Against buy & hold" not in path.read_text(encoding="utf-8")
+
+
+def test_write_daily_report_shows_return_against_its_own_universe(tmp_path):
+    comparison = {
+        "since": "2024-01-02",
+        "tickers": ["QQQ", "SPY"],
+        "portfolio_return": 0.031,
+        "universe_return": 0.05,
+        "excess_return": -0.019,
+    }
+    path = write_daily_report(**_base_kwargs(tmp_path), universe_comparison=comparison)
+    content = path.read_text(encoding="utf-8")
+    assert "## Against buy & hold of its own universe (equal weight)" in content
+    assert "- Tickers: 2 (QQQ, SPY)" in content
+    assert "- Universe: +5.00%" in content
+    assert "- Difference: -1.90 percentage points" in content
+
+
+def test_write_daily_report_keeps_one_file_per_portfolio(tmp_path):
+    first = write_daily_report(**_base_kwargs(tmp_path))
+    second = write_daily_report(**{**_base_kwargs(tmp_path), "portfolio_name": "etf/trend v2"})
+    assert first.name == "2024-06-03-paper-us.md"
+    assert second.name == "2024-06-03-etf-trend-v2.md"
+    assert "`paper-us`" in first.read_text(encoding="utf-8")
+
+
+def test_write_daily_report_lists_dividends_splits_and_missing_tickers(tmp_path):
+    actions = [
+        CorporateAction("TLT", "DIVIDEND", date(2024, 6, 3), 0.325, 100, 32.5),
+        CorporateAction("NFLX", "SPLIT", date(2024, 6, 3), 10.0, 50),
+    ]
+    comparison = {
+        "since": "2024-01-02",
+        "tickers": ["SPY"],
+        "missing": ["DBC", "GLD"],
+        "portfolio_return": 0.0,
+        "universe_return": 0.0,
+        "excess_return": 0.0,
+    }
+    path = write_daily_report(
+        **_base_kwargs(tmp_path), corporate_actions=actions, universe_comparison=comparison
+    )
+    content = path.read_text(encoding="utf-8")
+    assert "- TLT: dividend $32.50 (100 shares x $0.325, ex-date 2024-06-03)" in content
+    assert "- NFLX: split, 10 new shares per old share (2024-06-03), now 50 shares" in content
+    assert "- Left out, no price on the first date: DBC, GLD" in content

@@ -7,6 +7,7 @@ from sqlalchemy import delete, desc, insert, select, update
 from sqlalchemy.engine import Engine
 
 from .schema import (
+    paper_corporate_actions,
     paper_orders,
     paper_portfolios,
     paper_positions,
@@ -35,6 +36,7 @@ class PendingOrder:
     shares: float
     signal_reason: str | None
     fill_date: date | None
+    created_at: datetime | None = None
 
 
 @dataclass
@@ -158,6 +160,94 @@ class PortfolioStore:
                     paper_positions.c.ticker == ticker,
                 )
             )
+
+    def get_applied_corporate_actions(self, portfolio_id: int) -> set[tuple[str, str, date]]:
+        """(ticker, kind, ex-date) of every dividend and split already applied."""
+        table = paper_corporate_actions
+        with self.engine.connect() as conn:
+            rows = conn.execute(
+                select(table.c.ticker, table.c.kind, table.c.ex_date).where(
+                    table.c.portfolio_id == portfolio_id
+                )
+            ).all()
+        return {(ticker, kind, ex_date) for ticker, kind, ex_date in rows}
+
+    def _insert_corporate_action(
+        self,
+        conn,
+        portfolio_id: int,
+        ticker: str,
+        kind: str,
+        ex_date: date,
+        value: float,
+        shares: float,
+        amount: float,
+    ) -> None:
+        conn.execute(
+            insert(paper_corporate_actions).values(
+                portfolio_id=portfolio_id,
+                ticker=ticker,
+                kind=kind,
+                ex_date=ex_date,
+                value=value,
+                shares=shares,
+                amount=amount,
+                applied_at=_utcnow(),
+            )
+        )
+
+    def apply_dividend(
+        self, portfolio_id: int, ticker: str, ex_date: date, per_share: float, shares: float
+    ) -> None:
+        """Credit a dividend and record it, in one transaction. Raises IntegrityError,
+        with no cash credited, if it was already applied."""
+        amount = per_share * shares
+        with self.engine.begin() as conn:
+            self._insert_corporate_action(
+                conn, portfolio_id, ticker, "DIVIDEND", ex_date, per_share, shares, amount
+            )
+            conn.execute(
+                update(paper_portfolios)
+                .where(paper_portfolios.c.id == portfolio_id)
+                .values(cash=paper_portfolios.c.cash + amount, updated_at=_utcnow())
+            )
+
+    def apply_split(
+        self,
+        portfolio_id: int,
+        ticker: str,
+        ex_date: date,
+        ratio: float,
+        *,
+        shares: float,
+        adjust_position: bool,
+        order_ids: list[int],
+    ) -> None:
+        """Restate the held position and the given pending orders for a split and
+        record it, in one transaction. `shares` is the position after the split.
+        Raises IntegrityError, with nothing changed, if it was already applied."""
+        with self.engine.begin() as conn:
+            self._insert_corporate_action(
+                conn, portfolio_id, ticker, "SPLIT", ex_date, ratio, shares, 0.0
+            )
+            if adjust_position:
+                conn.execute(
+                    update(paper_positions)
+                    .where(
+                        paper_positions.c.portfolio_id == portfolio_id,
+                        paper_positions.c.ticker == ticker,
+                    )
+                    .values(
+                        shares=paper_positions.c.shares * ratio,
+                        avg_cost=paper_positions.c.avg_cost / ratio,
+                    )
+                )
+            if order_ids:
+                conn.execute(
+                    update(paper_orders)
+                    .where(paper_orders.c.id.in_(order_ids), paper_orders.c.status == "PENDING")
+                    .values(shares=paper_orders.c.shares * ratio)
+                )
 
     def start_run(self, portfolio_id: int, dry_run: bool) -> int:
         with self.engine.begin() as conn:
@@ -362,6 +452,7 @@ class PortfolioStore:
                     shares=row["shares"],
                     signal_reason=row["signal_reason"],
                     fill_date=row["fill_date"],
+                    created_at=row["created_at"],
                 )
                 for row in rows
             ]

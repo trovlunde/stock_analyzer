@@ -208,7 +208,9 @@ def test_run_daily_dry_run_reflects_already_tripped_kill_switch(
     result = daily.run_daily(config_path, dry_run=True, provider=provider, engine=engine)
 
     assert result == 0
-    report_path = tmp_path / "data" / "reports" / f"{daily._session_date().isoformat()}.md"
+    report_path = tmp_path / "data" / "reports" / (
+        f"{daily._session_date().isoformat()}-test-portfolio.md"
+    )
     content = report_path.read_text(encoding="utf-8")
     assert "kill switch" in content.lower()
     tripped_at, reason = store.get_kill_switch_state(state.id)
@@ -956,6 +958,11 @@ def test_run_daily_report_compares_portfolio_with_benchmark(
     assert "- Portfolio: +25.00%" in report  # 8,000 -> 10,000 cash
     assert "- SPY: +10.00%" in report
     assert "- Difference: +15.00 percentage points" in report
+    # AAPL, the only ticker in the config, is flat
+    assert "## Against buy & hold of its own universe (equal weight)" in report
+    assert "- Tickers: 1 (AAPL)" in report
+    assert "- Universe: +0.00%" in report
+    assert "- Difference: +25.00 percentage points" in report
 
 
 def test_run_daily_benchmark_failure_does_not_fail_the_run(
@@ -978,5 +985,32 @@ def test_run_daily_benchmark_failure_does_not_fail_the_run(
     assert daily.run_daily(config_path, provider=provider, engine=engine) == 0
 
     report = next((tmp_path / "data" / "reports").glob("*.md")).read_text(encoding="utf-8")
-    assert "Against buy & hold" not in report
+    assert "Against buy & hold (SPY)" not in report
+    assert "own universe" in report  # AAPL still came through
     assert _run_statuses(engine) == ["completed", "completed"]
+
+
+def test_run_daily_applies_split_and_dividend_without_tripping_the_kill_switch(
+    write_config, engine, tmp_path, monkeypatch
+):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(daily, "_session_date", lambda now=None: date(2024, 1, 5))
+    config_path = write_config(strategy="hold_test", tickers=("AAPL", "GONE"))
+    store = PortfolioStore(engine)
+    state = store.get_or_create_portfolio("test-portfolio", 1_000)
+    store.upsert_position(state.id, "AAPL", 10, 1_000.0, opened_at=datetime(2024, 1, 2, 21))
+    _seed_completed_run(store, state, "2024-01-04", 11_000)
+    df = _ohlcv()  # $100 after the 10-for-1 split on the last bar
+    df["Stock Splits"] = [0, 0, 0, 0, 10.0]
+    df["Dividends"] = [0, 0, 0, 0, 0.5]
+    provider = _FakeProvider({"AAPL": df})
+
+    for _ in range(2):  # a second run the same day must not pay again
+        assert daily.run_daily(config_path, provider=provider, engine=engine) == 0
+
+    state = store.get_portfolio_by_name("test-portfolio")
+    assert (state.cash, state.positions[0].shares) == (1_050.0, 100)
+    assert store.get_equity_curve(state.id)[-1] == ("2024-01-05", 11_050.0)
+    assert store.get_kill_switch_state(state.id) == (None, None)
+    report = (tmp_path / "data/reports/2024-01-05-test-portfolio.md").read_text(encoding="utf-8")
+    assert "- Left out, no price on the first date: GONE" in report

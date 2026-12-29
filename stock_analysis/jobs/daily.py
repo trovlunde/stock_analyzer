@@ -19,6 +19,7 @@ from stock_analysis.trading.config import (
 )
 from stock_analysis.trading.broker import Broker
 from stock_analysis.trading.broker_config import load_broker_from_env
+from stock_analysis.trading.corporate_actions import SPLIT
 from stock_analysis.trading.cost_models import build_cost_model
 from stock_analysis.trading.decision import (
     DecisionResult,
@@ -34,9 +35,11 @@ from stock_analysis.trading.market_calendar import (
     is_trading_day,
     next_trading_day_after,
 )
+from stock_analysis.trading.paper_broker import PaperBroker
 from stock_analysis.trading.portfolio_metrics import (
     benchmark_relative_return,
     compute_portfolio_metrics,
+    universe_relative_return,
 )
 from stock_analysis.trading.portfolio_rules import (
     RunContext,
@@ -158,6 +161,38 @@ def _benchmark_comparison(
         return benchmark_relative_return(equity_curve, close, benchmark)
     except Exception:
         logger.exception("Benchmark comparison against %s failed", benchmark)
+        return None
+
+
+def _universe_comparison(
+    equity_curve: list[tuple[str, float]],
+    tickers: list[str],
+    provider: MarketDataProvider,
+) -> dict | None:
+    """Portfolio return against equal-weight buy-and-hold of its own `tickers` since
+    the first recorded session. Reporting only — a ticker without data is left out
+    and listed under `missing`, and any other failure is logged and the run carries on."""
+    if not tickers or len(equity_curve) < 2:
+        return None
+    try:
+        fetch_from = (date.fromisoformat(equity_curve[0][0]) - timedelta(days=7)).isoformat()
+        closes = {}
+        for ticker in tickers:
+            try:
+                history = provider.get_history(ticker, start=fetch_from)
+            except Exception:
+                logger.warning("No universe benchmark data for %s", ticker, exc_info=True)
+                continue
+            if history is None or history.empty:
+                continue
+            close = history["Close"]
+            closes[ticker] = close.tz_localize(None) if close.index.tz is not None else close
+        comparison = universe_relative_return(equity_curve, closes)
+        if comparison is not None:
+            comparison["missing"] = sorted(set(tickers) - set(comparison["tickers"]))
+        return comparison
+    except Exception:
+        logger.exception("Universe benchmark comparison failed")
         return None
 
 
@@ -327,6 +362,15 @@ def _run_session(
     enabled_positions = [p for p in settings.positions if p.enabled]
     tickers = [p.ticker for p in enabled_positions]
     price_data = _fetch_price_data(tickers, provider)
+
+    # A real broker books dividends and splits itself; the simulator has to be told
+    corporate_actions = (
+        broker.sync_corporate_actions(state, price_data, session_date=today, dry_run=dry_run)
+        if isinstance(broker, PaperBroker)
+        else []
+    )
+    for action in corporate_actions:
+        logger.info("Applied %s", action)
 
     fills = broker.sync_fills(
         state, price_data, session_date=today, dry_run=dry_run
@@ -549,6 +593,8 @@ def _run_session(
     summary = {
         "session_date": today.isoformat(),
         "fills": len(fills),
+        "dividends": sum(a.amount for a in corporate_actions),
+        "splits": sum(a.kind == SPLIT for a in corporate_actions),
         "queued_orders": queued,
         "failed_tickers": failed_tickers,
         "kill_switch_active": kill_switch_active,
@@ -561,6 +607,7 @@ def _run_session(
 
     portfolio_metrics = None
     benchmark_comparison = None
+    universe_comparison = None
     if not dry_run:
         today_str = today.isoformat()
         if not equity_curve_history or equity_curve_history[-1][0] != today_str:
@@ -574,6 +621,7 @@ def _run_session(
             settings.defaults.get("benchmark", DEFAULT_BENCHMARK),
             provider,
         )
+        universe_comparison = _universe_comparison(equity_curve_history, tickers, provider)
 
     report_path = write_daily_report(
         Path("data/reports"),
@@ -586,6 +634,8 @@ def _run_session(
         dry_run=dry_run,
         portfolio_metrics=portfolio_metrics,
         benchmark_comparison=benchmark_comparison,
+        universe_comparison=universe_comparison,
+        corporate_actions=corporate_actions,
     )
 
     logger.info(

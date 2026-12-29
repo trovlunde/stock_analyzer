@@ -87,6 +87,25 @@ Index(
     sqlite_where=paper_orders.c.client_order_id.isnot(None),
 )
 
+# Dividends and splits already applied to a portfolio. The unique key is what stops
+# a second run on the same day from paying a dividend twice.
+paper_corporate_actions = Table(
+    "paper_corporate_actions",
+    metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("portfolio_id", Integer, nullable=False),
+    Column("ticker", Text, nullable=False),
+    Column("kind", Text, nullable=False),
+    Column("ex_date", Date, nullable=False),
+    Column("value", Float, nullable=False),
+    Column("shares", Float, nullable=False),
+    Column("amount", Float, nullable=False),
+    Column("applied_at", DateTime, nullable=False),
+    UniqueConstraint(
+        "portfolio_id", "ticker", "kind", "ex_date", name="uq_paper_corporate_actions"
+    ),
+)
+
 paper_runs = Table(
     "paper_runs",
     metadata,
