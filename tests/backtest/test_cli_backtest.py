@@ -329,3 +329,38 @@ def test_runs_logged_by_an_older_backtester_are_pointed_out(config_path, tmp_pat
     # Rerunning the old configuration replaces it
     assert "older version" not in rerun
     assert "Configurations tried on this universe and period: 2" in rerun
+
+
+def test_same_dates_typed_differently_are_one_experiment(config_path, tmp_path):
+    provider = FakeProvider()  # the same 400 bars for any --period
+    base = ["--strategies", "ma_crossover", "--benchmark", ""]
+    run_backtest_command(_args(config_path, tmp_path, *base, "--period", "max"), provider)
+
+    report = run_backtest_command(
+        _args(config_path, tmp_path, *base, "--no-kill-switch", "--period", "20y"), provider
+    )
+
+    assert "Configurations tried on this universe and period: 2" in report
+    assert "Probability of backtest overfitting (2 configurations" in report
+    record = _logged_records(tmp_path)[0]
+    assert (record["first_session"], record["last_session"]) == ("2022-01-03", "2023-07-14")
+
+
+def test_overlapping_run_on_other_sessions_counts_as_a_try_but_is_not_lined_up(
+    config_path, tmp_path
+):
+    provider = FakeProvider()
+    base = ["--strategies", "ma_crossover", "--benchmark", ""]
+    run_backtest_command(
+        _args(config_path, tmp_path, *base, "--end", "2023-07-12"), provider
+    )
+
+    report = run_backtest_command(
+        _args(config_path, tmp_path, *base, "--no-kill-switch", "--start", "2022-01-05"),
+        provider,
+    )
+
+    lengths = {len(record["returns"]) for record in _logged_records(tmp_path)}
+    assert len(lengths) == 1  # same length, shifted by two days
+    assert "Configurations tried on this universe and period: 2" in report
+    assert "Probability of backtest overfitting: needs" in report
