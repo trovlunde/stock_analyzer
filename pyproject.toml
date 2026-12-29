@@ -32,6 +32,8 @@ dependencies = [
     "edgartools>=5.36.0",
     "statsmodels>=0.14.6",
     "alpaca-py>=0.44.0",
+    "anthropic>=2.25.0",
+    "threadpoolctl>=3.6.0",
 ]
 
 [dependency-groups]

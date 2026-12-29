@@ -4,6 +4,7 @@ from unittest.mock import MagicMock, patch
 
 from stock_analysis.ai.helpers import (
     get_index_data,
+    get_significant_changes,
     get_ticker_data,
     get_ticker_financials,
     macd_histogram,
@@ -119,3 +120,20 @@ def test_macd_histogram_is_zero_for_flat_prices():
     close = pd.Series([50.0] * 60)
 
     assert (macd_histogram(close).dropna() == 0).all()
+
+
+def test_prior_returns_of_significant_changes_end_before_the_move():
+    returns = pd.Series(0.0, index=pd.bdate_range("2024-01-01", periods=60))
+    # Row 25 is the first day of the prior week, row 9 of the prior month
+    for row, change in {8: 0.02, 9: 0.01, 24: 0.02, 25: 0.01, 29: 0.02, 30: -0.05}.items():
+        returns.iloc[row] = change
+    data = pd.DataFrame({"Close": 100 * (1 + returns).cumprod()})
+
+    changes = get_significant_changes(data)
+
+    assert list(changes.index) == [data.index[30]]
+    move = changes.iloc[0]
+    assert move["return"] == pytest.approx(-0.05)
+    assert move["prior_day_return"] == pytest.approx(0.02)
+    assert move["prior_5day_return"] == pytest.approx(1.01 * 1.02 - 1)
+    assert move["prior_month_return"] == pytest.approx(1.01 * 1.02 * 1.01 * 1.02 - 1)

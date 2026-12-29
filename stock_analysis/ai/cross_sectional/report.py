@@ -80,6 +80,31 @@ def yearly_rank_ic(predictions: pd.DataFrame, top_k: int) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+TILT_FEATURES = ("vol_63", "beta_126", "mom_12_1", "dist_52w_high")
+
+
+def pick_tilts(
+    provider: PooledModelScoreProvider, top_k: int, features=TILT_FEATURES
+) -> pd.Series:
+    """Mean within-date percentile (0-1, 0.5 = typical) of selected ranked features
+    over every day's `top_k` best-scored names.
+
+    Tells a stock-picking edge from a style bet: picks that sit at the 0.9th
+    percentile of volatility are mostly a bet on high-volatility stocks, which
+    a cheap screen would also make.
+    """
+    dataset = provider.dataset
+    names = [name for name in features if name in dataset.features]
+    if not provider.history or not names:
+        return pd.Series(dtype=float)
+    scores = pd.concat(provider.history, names=["date", "ticker"])["score"]
+    dates = scores.index.get_level_values("date").to_numpy()
+    picks = scores.index[top_k_picks(scores.to_numpy(), dates, top_k)]
+    columns = [dataset.features.index(name) for name in names]
+    values = pd.DataFrame(dataset.X[:, columns], index=dataset.index, columns=names)
+    return values.reindex(picks).mean()
+
+
 def _mean(values: list) -> float | None:
     values = [v for v in values if v is not None and not pd.isna(v)]
     return float(np.mean(values)) if values else None
@@ -97,12 +122,26 @@ def pooled_report_sections(provider: PooledModelScoreProvider) -> list[str]:
         return lines + ["- The model was never trained (too little history before the run)."]
 
     first, last = provider.fits[0], provider.fits[-1]
+    is_net = config.model_type == "mlp"
+    if config.is_ranker:
+        label_line = (
+            f"- Learning to rank (LightGBM lambdarank): each date is one query, relevance "
+            f"= {config.relevance_grades} quantile grades of the {config.horizon}-session "
+            f"forward return among the date's universe members; one model for all tickers"
+        )
+        held_out = "held out to report validation rank IC; no calibration or threshold"
+    else:
+        kind = "neural net (average of several small MLPs)" if is_net else "LightGBM model"
+        label_line = (
+            f"- Label: top quintile of {config.horizon}-session forward return among the "
+            f"date's universe members; one {kind} for all tickers"
+        )
+        held_out = "held out for calibration and the threshold"
     lines += [
-        f"- Label: top quintile of {config.horizon}-session forward return among the "
-        f"date's universe members; one LightGBM model for all tickers",
+        label_line,
         f"- {len(provider.fits)} fits, every {config.retrain_every} sessions, on up to "
         f"{config.train_sessions} labelled sessions "
-        f"({config.validation_sessions} of them held out for calibration and the threshold)",
+        f"({config.validation_sessions} of them {held_out})",
         f"- First fit for {first.trained_at.date()} used labels through "
         f"{first.trained_through.date()} ({first.train_rows:,} training rows); last fit for "
         f"{last.trained_at.date()} through {last.trained_through.date()} "
@@ -110,7 +149,9 @@ def pooled_report_sections(provider: PooledModelScoreProvider) -> list[str]:
         "",
         "### Feature importance (mean over fits)",
         "",
-        "| Feature | Gain share | Std over fits | Mean abs. contribution |",
+        "| Feature | Share of shuffle effect | Std over fits | Mean abs. probability change |"
+        if is_net
+        else "| Feature | Gain share | Std over fits | Mean abs. contribution |",
         "|---|---:|---:|---:|",
     ]
     for name, row in importance_table(provider).iterrows():
@@ -139,7 +180,34 @@ def pooled_report_sections(provider: PooledModelScoreProvider) -> list[str]:
             f"{_fmt(row.top_k_rel_return, '.2%')} |"
         )
 
+    tilts = pick_tilts(provider, config.top_k)
+    if not tilts.empty:
+        lines += [
+            "",
+            "### What the picks look like",
+            "",
+            f"Mean percentile of each feature among the day's members, over every day's "
+            f"{config.top_k} best-scored names (50 % = typical; far from it means the "
+            f"picks are largely a style bet).",
+            "",
+            "| Feature | Picks' mean percentile |",
+            "|---|---:|",
+            *[f"| {name} | {value:.0%} |" for name, value in tilts.items()],
+        ]
+
     validations = [fit.validation for fit in provider.fits if fit.validation]
+    if config.is_ranker:
+        if validations:
+            lines += [
+                "",
+                "### Validation folds",
+                "",
+                f"- Rank IC {_fmt(_mean([v['rank_ic'] for v in validations]))}; "
+                f"top-{config.top_k} net relative return per holding period "
+                f"{_fmt(_mean([v['top_k_net_return'] for v in validations]), '.2%')} "
+                f"(mean over {len(validations)} folds)",
+            ]
+        return lines
     lines += ["", "### Calibration and threshold", ""]
     if validations:
         applied = [v for v in validations if v["threshold_applied"]]

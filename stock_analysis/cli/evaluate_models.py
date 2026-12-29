@@ -20,6 +20,7 @@ from stock_analysis.ai.technical_analysis.prepare_classification_data import (
     prepare_classification_data_enhanced,
 )
 from stock_analysis.cli.backtest import add_backtest_parser
+from stock_analysis.cli.filing_scores import add_score_filings_parser
 from stock_analysis.cli.qvm import add_qvm_parser
 from stock_analysis.cli.retrain import add_retrain_parser
 from sklearn.ensemble import RandomForestClassifier
@@ -303,6 +304,7 @@ def build_parser():
     add_backtest_parser(sub)
     add_qvm_parser(sub)
     add_retrain_parser(sub)
+    add_score_filings_parser(sub)
 
     return parser
 

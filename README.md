@@ -154,6 +154,8 @@ uv run stock-analysis-evaluate backtest --strategies ma_crossover \
 Reading the report:
 
 - **Strategy vs buy & hold** — CAGR, volatility, Sharpe, Sortino, max drawdown, Calmar; plus trades, hit rate, turnover, cost drag and average exposure for the strategy.
+- **Cash and risk-free rate** — idle cash earns the 13-week T-bill rate (`^IRX`, the yield known at the previous close), and Sharpe and Sortino are measured above that rate, for the benchmarks too. `--no-cash-interest` leaves cash at zero, as in the paper portfolio.
+- **Price data that ends** — a holding whose history stops for good (acquired, delisted) is paid out on the next session at its last Close. `--delisting-return -0.3` takes a further 30 % off, to see how much a result depends on it.
 - **Is it better than chance?** — a block-bootstrap interval for the Sharpe ratio and the share of resamples in which the strategy beats buy-and-hold.
 - **Configurations tried** — every run is recorded in `data/backtests/runs.jsonl`. Once several configurations have been tried on the same tickers and period, the report adds two checks. The deflated Sharpe ratio discounts the result for the number of attempts. The probability of backtest overfitting splits the period into ten blocks, picks the best configuration on every possible half, and reports how often that pick lands in the bottom half on the remaining blocks: near 0 % means the ranking holds up, 50 % or more means choosing the best backtest is no better than choosing at random. Use `--no-log` for runs that should not count.
 
@@ -173,6 +175,7 @@ uv run stock-analysis-evaluate backtest --config config/portfolio-etf-trend.yaml
 | `ml_walk_forward` | Per-ticker movement classifier, retrained every `--retrain-every` sessions on past bars only |
 | `ensemble_walk_forward` | Same, with the ensemble classifier |
 | `ml_pooled` | One LightGBM model for the whole universe (see below) |
+| `feature_rank` | Control for `ml_pooled`: holds the `pooled_top_k` members ranked highest on one feature of the pooled panel (`rank_feature`, default `vol_63`; `rank_ascending: true` for lowest first). No model. If it matches the model, the model is a style bet |
 | `qvm` | Monthly quality/value/momentum ranking on point-in-time fundamentals (see below) |
 
 **Historical index members:** `--universe sp500` trades the S&P 500 as it was on each date, rebuilt from the Wikipedia change log, so companies that were later removed or delisted take part while they were members. `--universe-sample N` draws N tickers at random from all members ever (not today's members), so a smaller test universe is not picked with hindsight. Price history is cached for a day; `--no-price-cache` skips the cache. The report lists how many members per year had price data — Yahoo has nothing for many delisted names, so some survivorship bias remains.
@@ -183,6 +186,16 @@ uv run stock-analysis-evaluate backtest --config config/portfolio-etf-trend.yaml
 uv run stock-analysis-evaluate backtest --config config/research-pooled.yaml \
   --universe sp500 --universe-sample 150 --period max --start 2016-11-10 --end 2026-11-09 \
   --no-kill-switch
+```
+
+**Neural net instead of LightGBM:** `--set pooled_model=mlp` trains a small neural net on the same rows, features and label, with the same calibration and threshold, so the two can be compared directly. It is the average of five scikit-learn MLPs (32 and 16 units) that differ only in their random start. `pooled_mlp_params` overrides its settings (for example `--set "pooled_mlp_params={members: 10, max_iter: 5}"`), and `--set pooled_seed=1` changes the random start of either model. It works with the `binary` objective only. The importance table then shows how much shuffling each feature changes the predicted probability.
+
+**Learning to rank:** `--set pooled_objective=lambdarank` swaps the classifier for a LightGBM ranker. Each date is one query; the target is the stock's forward-return quantile within that date (`pooled_relevance_grades`, 5 by default), and the model is trained to get the order right, weighting the top of the list most. The features, label horizon, purge and retraining schedule are the same as for the classifier. Ranker scores only mean something as an order within a date. That means no calibration and no entry threshold: the top `pooled_top_k` names are always bought. A validation fold only adds a rank-IC line to the report, so `pooled_validation_sessions=0` lets the model train on the most recent year as well. `pooled_lgbm_params` overrides LightGBM settings (for example `--set "pooled_lgbm_params={lambdarank_truncation_level: 30}"`).
+
+```bash
+uv run stock-analysis-evaluate backtest --config config/research-pooled.yaml \
+  --universe sp500 --period max --start 2007-03-01 --end 2016-11-09 --no-kill-switch \
+  --set pooled_objective=lambdarank --set pooled_horizon=20 --set pooled_validation_sessions=0
 ```
 
 `--no-kill-switch` matters for long research runs: in a backtest a tripped kill switch blocks new BUYs for the rest of the run (in production someone clears it), so one bad day — 9 March 2020 in this run — can leave the strategy in cash for years and say nothing about the signal.
@@ -198,6 +211,25 @@ uv run stock-analysis-evaluate retrain-pooled --universe sp500
 ```bash
 uv run stock-analysis-evaluate qvm-watchlist --universe sp500 --top 20
 ```
+
+### Filing Scores (LLM, logging only)
+
+Reads new 10-K, 10-Q and 8-K filings, asks an LLM what they say, and appends the scores to the `filing_scores` table. It places no orders; the log is test data for a possible text signal. The full spec and the rules for judging it are in [docs/strategy-improvement-plan.md](docs/strategy-improvement-plan.md#filing-score-logger-spec).
+
+Needs `EDGAR_IDENTITY="Your Name you@example.com"` and Claude API credentials: `ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart`. Filing text is sent to the Claude API, and every scored filing costs tokens.
+
+```bash
+# What would be scored, with estimated tokens: no LLM call, nothing stored
+uv run stock-analysis-evaluate score-filings --tickers AAPL MSFT --since 2026-11-01 --dry-run
+
+# Score at most 5 filings
+uv run stock-analysis-evaluate score-filings --tickers AAPL MSFT --since 2026-11-01 --max-filings 5
+
+# Every evening, from Task Scheduler or cron: current S&P 500 members, last 7 days
+uv run stock-analysis-evaluate score-filings --universe sp500
+```
+
+A filing is scored once per model and prompt version. The scores live in `data/stock_analysis.db`, which git ignores: **back it up**, because scores made before the outcome was known cannot be recreated.
 
 ### Using Python Interactively
 

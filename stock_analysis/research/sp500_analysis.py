@@ -9,6 +9,29 @@ from stock_analysis.market_data import MarketDataProvider, YFinanceProvider
 _default_provider = YFinanceProvider()
 
 
+def significant_change_returns(prices: pd.DataFrame, threshold: float = 0.03) -> pd.DataFrame:
+    """Days whose close moved more than `threshold`, with the returns around them.
+
+    Neither side includes the move itself. The prior day / week / month returns
+    cover the 1 / 5 / 21 trading days up to the close before the move; the next
+    ones run from the close of the day of the move to the close 1 / 5 / 21 trading
+    days later. They are NaN when a close they need does not exist.
+    """
+    close = prices['Close']
+    daily = close.pct_change(fill_method=None)
+    before = close.shift(1)
+    columns = pd.DataFrame({
+        'return': daily,
+        'prior_day_return': daily.shift(1),
+        'prior_week_return': before / close.shift(6) - 1,
+        'prior_month_return': before / close.shift(22) - 1,
+        'next_day_return': close.shift(-1) / close - 1,
+        'next_week_return': close.shift(-5) / close - 1,
+        'next_month_return': close.shift(-21) / close - 1,
+    })
+    return columns[daily.abs() > threshold]
+
+
 def sp500_analysis(provider: MarketDataProvider | None = None):
     _provider = provider if provider is not None else _default_provider
     print("Fetching SP500 data...")
@@ -92,22 +115,25 @@ def sp500_analysis(provider: MarketDataProvider | None = None):
     fig.show()
 
     # Create analysis table for significant changes
-    significant_changes = sp500[abs(sp500['return']) > 0.03].copy()
+    significant_changes = significant_change_returns(sp500)
 
-    # Calculate prior returns
-    significant_changes['prior_day_return'] = sp500['return'].shift(1)
-    significant_changes['prior_week_return'] = sp500['Close'].pct_change(
-        periods=5, fill_method=None)  # 5 trading days
-    significant_changes['prior_month_return'] = sp500['Close'].pct_change(
-        periods=21, fill_method=None)  # ~21 trading days
+    # Format the table; the newest moves have no next week or month yet
+    def as_percent(value):
+        return '—' if pd.isna(value) else f'{value:.2%}'
 
-    # Format the table
+    return_columns = {
+        'Return': 'return',
+        'Prior Day': 'prior_day_return',
+        'Prior Week': 'prior_week_return',
+        'Prior Month': 'prior_month_return',
+        'Next Day': 'next_day_return',
+        'Next Week': 'next_week_return',
+        'Next Month': 'next_month_return',
+    }
     table_df = pd.DataFrame({
         'Date': significant_changes.index.strftime('%Y-%m-%d'),
-        'Return': significant_changes['return'].map('{:.2%}'.format),
-        'Prior Day': significant_changes['prior_day_return'].map('{:.2%}'.format),
-        'Prior Week': significant_changes['prior_week_return'].map('{:.2%}'.format),
-        'Prior Month': significant_changes['prior_month_return'].map('{:.2%}'.format)
+        **{title: significant_changes[column].map(as_percent)
+           for title, column in return_columns.items()}
     })
 
     # Create color arrays for each column
@@ -124,10 +150,7 @@ def sp500_analysis(provider: MarketDataProvider | None = None):
             return 'white'
 
     color_arrays = {
-        'Return': [get_color(x) for x in table_df['Return']],
-        'Prior Day': [get_color(x) for x in table_df['Prior Day']],
-        'Prior Week': [get_color(x) for x in table_df['Prior Week']],
-        'Prior Month': [get_color(x) for x in table_df['Prior Month']]
+        title: [get_color(x) for x in table_df[title]] for title in return_columns
     }
 
     # Display table using plotly
@@ -146,7 +169,7 @@ def sp500_analysis(provider: MarketDataProvider | None = None):
     )])
 
     fig2.update_layout(
-        title='Significant Price Changes (>5%) Analysis',
+        title='Significant Price Changes (>3%) Analysis',
         # Adjust height based on number of rows
         height=400 + len(significant_changes) * 25
     )
