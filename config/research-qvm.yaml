@@ -1,0 +1,43 @@
+# Backtest-only config for the quality/value/momentum ranking (`qvm`).
+# Not a paper portfolio: `enabled: false` keeps the daily job away from it.
+#
+#   uv run stock-analysis-evaluate backtest --config config/research-qvm.yaml \
+#       --universe sp500 --period max --start 2011-07-01 --end 2016-11-09 \
+#       --no-kill-switch
+#
+# Needs EDGAR_IDENTITY. The first run downloads about 660 companies' accounts
+# (roughly half an hour); they are cached for a week. Start no earlier than
+# mid-2011: the SEC's machine-readable accounts begin in 2009 for the largest
+# companies and in 2011 for the rest.
+#
+# With --universe the positions below are replaced by the index's historical
+# members; the one listed only satisfies the config loader.
+portfolio:
+  name: research-qvm
+  enabled: false
+  initial_cash: 100000
+  # The top 10 % is about 40 names, and a holding is kept until it falls below
+  # 1.5 x that. Positions of 1/60 leave room for all of them, so what is
+  # bought never depends on the order tickers are looked at.
+  max_positions: 65
+  position_size_pct: 0.0167
+  long_only: true
+
+risk:
+  max_daily_loss_pct: 0.05
+  max_drawdown_pct: 0.30
+  liquidate_on_trip: false
+
+costs:
+  model: equity
+  commission_per_trade: 1.00
+  slippage_pct: 0.0005
+
+defaults:
+  strategies: [qvm]
+  qvm_top_fraction: 0.10
+  qvm_sector_neutral: true
+  qvm_margin_of_safety: false
+
+positions:
+  - ticker: SPY

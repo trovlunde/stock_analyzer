@@ -234,3 +234,60 @@ def test_watchlist_lists_the_best_names_of_the_latest_session(price_data, fact_f
     latest = provider.table_on(provider.calendar[-1])["qvm_score"]
     assert watchlist["qvm_score"].iloc[0] == latest.max()
     assert set(watchlist["sector"]) <= {"Technology", "Energy"}
+
+
+class _Membership:
+    """`joined` enters the index on `on`; every other ticker is a member throughout."""
+
+    def __init__(self, joined, on):
+        self.joined = joined
+        self.on = pd.Timestamp(on)
+
+    def members_on(self, when):
+        return set(TICKERS) - ({self.joined} if pd.Timestamp(when) < self.on else set())
+
+
+def test_a_ticker_is_ranked_only_while_it_is_an_index_member(price_data, fact_frames):
+    joined = TICKERS[0]
+    provider = _provider(
+        price_data, fact_frames, None, membership=_Membership(joined, "2023-05-01")
+    )
+
+    before = provider.scores_on(pd.Timestamp("2023-04-28"))
+    after = provider.scores_on(SESSION)
+
+    assert joined not in before.index
+    assert joined in after.index
+    assert provider.scored_per_month() == {(2023, 4): len(TICKERS) - 1, (2023, 5): len(TICKERS)}
+
+
+def test_backtest_builder_ranks_members_and_sizes_the_top_fraction_on_them(
+    price_data, fact_frames
+):
+    from types import SimpleNamespace
+
+    from stock_analysis.cli.backtest import StrategyBuildContext, _build_qvm
+
+    joined = TICKERS[0]
+    members = {t: price_data[t] for t in TICKERS if t != joined}
+    context = StrategyBuildContext(
+        settings=SimpleNamespace(
+            defaults={"qvm_top_fraction": 1.0, "qvm_sector_neutral": False}, positions=[]
+        ),
+        price_data=price_data,
+        provider=None,
+        args=None,
+        extras={
+            "fundamentals": PointInTimeFundamentals.from_frames(fact_frames),
+            "membership": _Membership(joined, "2023-06-01"),
+            "benchmark_universe": members,
+        },
+    )
+
+    strategy = _build_qvm(context)
+
+    assert strategy.top_k == len(members)
+    frame = price_data[joined].loc[:SESSION]
+    assert strategy.evaluate(frame, joined, {}).action == "SELL"
+    (section,) = context.extras["report_sections"]
+    assert f"| 2023 | {len(members)} | {len(members)} |" in section()

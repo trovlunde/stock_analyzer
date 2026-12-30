@@ -78,6 +78,23 @@ def register_backtest_strategy(name: str, builder: StrategyBuilder) -> None:
     _DATA_STRATEGY_BUILDERS[name] = builder
 
 
+def _qvm_section(strategy) -> list[str]:
+    """How many names the ranking chose from: few early on means thin SEC data."""
+    scored = strategy.provider.scored_per_month()
+    lines = [
+        "## QVM ranking",
+        "",
+        f"- Buys the top {strategy.top_k}, sells below rank {strategy.exit_rank}",
+        "",
+        "| Year | Fewest names scored in a month | Most |",
+        "|---|---:|---:|",
+    ]
+    for year in sorted({year for year, _ in scored}):
+        counts = [count for (y, _), count in scored.items() if y == year]
+        lines.append(f"| {year} | {min(counts)} | {max(counts)} |")
+    return lines
+
+
 def _build_qvm(context: StrategyBuildContext) -> SignalStrategy:
     """Monthly-rebalanced quality/value/momentum ranking on point-in-time EDGAR
     fundamentals. Needs EDGAR_IDENTITY set (the SEC asks for a contact address)."""
@@ -96,14 +113,21 @@ def _build_qvm(context: StrategyBuildContext) -> SignalStrategy:
     if fundamentals is None:
         fundamentals = PointInTimeFundamentals()
         fundamentals.preload(tickers)
-    return build_qvm_strategy(
+    # With --universe the price data holds every all-time member; only those in the
+    # index on a date may be ranked, and the top fraction is of that smaller number
+    benchmark_universe = context.extras.get("benchmark_universe")
+    strategy = build_qvm_strategy(
         context.price_data,
         fundamentals,
         sectors if params.get("qvm_sector_neutral", True) else None,
         top_fraction=float(params.get("qvm_top_fraction", 0.10)),
         min_sector_size=int(params.get("qvm_min_sector_size", 4)),
         include_margin_of_safety=bool(params.get("qvm_margin_of_safety", False)),
+        membership=context.extras.get("membership"),
+        universe_size=len(benchmark_universe) if benchmark_universe else None,
     )
+    context.extras.setdefault("report_sections", []).append(lambda: _qvm_section(strategy))
+    return strategy
 
 
 register_backtest_strategy("qvm", _build_qvm)

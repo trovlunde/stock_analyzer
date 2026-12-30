@@ -40,6 +40,12 @@ class FundamentalsSource(Protocol):
         ...
 
 
+class Membership(Protocol):
+    """Which tickers belonged to the universe on a date (`IndexMembership`, or a fake)."""
+
+    def members_on(self, when: date | pd.Timestamp) -> set[str]: ...
+
+
 class QvmScoreProvider:
     """QVM score per ticker, recomputed on the first session of each month.
 
@@ -55,6 +61,11 @@ class QvmScoreProvider:
     the adjusted close. `sectors` maps ticker to sector; None ranks the universe
     as one group, and a ticker missing from the mapping is ranked among the
     other unknowns.
+
+    `membership` limits each ranking to the tickers that were in the index on
+    that date. Without it every ticker in `price_data` is ranked on every date,
+    which for a list of all-time index members means buying companies because
+    they were going to be successful enough to be added later.
     """
 
     def __init__(
@@ -69,6 +80,7 @@ class QvmScoreProvider:
         include_margin_of_safety: bool = False,
         max_fundamentals_age_days: int = 550,
         max_price_gap_days: int = 7,
+        membership: Membership | None = None,
     ):
         self.price_data = price_data
         self.fundamentals = fundamentals
@@ -79,6 +91,7 @@ class QvmScoreProvider:
         self.include_margin_of_safety = include_margin_of_safety
         self.max_fundamentals_age_days = max_fundamentals_age_days
         self.max_price_gap_days = max_price_gap_days
+        self.membership = membership
 
         calendar = pd.DatetimeIndex([])
         for df in price_data.values():
@@ -105,6 +118,12 @@ class QvmScoreProvider:
             scores = self.table_on(rebalance)["qvm_score"].dropna()
             self._monthly[month] = scores if not scores.empty else None
         return self._monthly[month]
+
+    def scored_per_month(self) -> dict[tuple[int, int], int]:
+        """Names ranked in each (year, month) asked about so far."""
+        return {
+            month: 0 if scores is None else len(scores) for month, scores in self._monthly.items()
+        }
 
     def _market_cap(self, ticker: str, snapshot, position: int) -> float:
         shares = snapshot.values.get("shares_outstanding")
@@ -133,7 +152,10 @@ class QvmScoreProvider:
         """
         session = pd.Timestamp(session)
         rows: dict[str, dict] = {}
+        members = None if self.membership is None else self.membership.members_on(session)
         for ticker, df in self.price_data.items():
+            if members is not None and ticker not in members:
+                continue
             bars = df.index.searchsorted(session, side="right")
             if bars == 0:
                 continue
@@ -186,13 +208,16 @@ def build_qvm_strategy(
     min_sector_size: int = DEFAULT_MIN_SECTOR_SIZE,
     winsor_limits: tuple[float, float] | None = DEFAULT_WINSOR_LIMITS,
     include_margin_of_safety: bool = False,
+    membership: Membership | None = None,
+    universe_size: int | None = None,
 ) -> RankedUniverseStrategy:
     """Strategy that buys the top `top_fraction` of the universe by QVM score, rebalanced monthly.
 
     A holding is sold only once it falls more than `exit_buffer` x top-k places
     below the top k (0.5 with a top ten: sold below rank 15), so names hovering
     around the cut-off are not traded back and forth every month. The fraction
-    is taken of the tickers in `price_data`; tickers that cannot be scored
+    is taken of `universe_size` tickers (default: all in `price_data`; with
+    `membership`, give the number that were members); tickers that cannot be scored
     (too little history, no fundamentals, sector too small) are left out of the
     ranking, which `RankedUniverseStrategy` treats as a SELL.
     """
@@ -204,8 +229,10 @@ def build_qvm_strategy(
         min_sector_size=min_sector_size,
         winsor_limits=winsor_limits,
         include_margin_of_safety=include_margin_of_safety,
+        membership=membership,
     )
-    top_k = max(1, round(len(price_data) * top_fraction))
+    size = len(price_data) if universe_size is None else universe_size
+    top_k = max(1, round(size * top_fraction))
     exit_rank = top_k + math.ceil(top_k * exit_buffer)
     return RankedUniverseStrategy(provider, top_k=top_k, exit_rank=exit_rank)
 
