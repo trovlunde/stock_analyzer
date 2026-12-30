@@ -44,6 +44,11 @@ defaults:
   strategies: [trend_state]
   trend_lookbacks: [63, 126, 252]
   trend_ma: 200
+  # No-trade band: buy above +2 % average momentum, sell below -2 %, otherwise keep
+  # what is held. Halves the trades for about the same result (O4 in
+  # docs/strategy-improvement-plan.md).
+  trend_entry_threshold: 0.02
+  trend_exit_threshold: -0.02
 
 positions:
   # US equity
