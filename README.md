@@ -206,7 +206,7 @@ Retraining on a schedule: `retrain-pooled` trains a new model on data up to toda
 uv run stock-analysis-evaluate retrain-pooled --universe sp500
 ```
 
-**QVM on point-in-time fundamentals (`qvm`):** quality, value and momentum ranked within sectors, rebalanced monthly. Fundamentals come from SEC EDGAR filings as they were known on each date (filing date plus a day; restatements do not leak backwards). Needs `EDGAR_IDENTITY="Your Name you@example.com"` in the environment — the SEC requires a contact on every request. Parameters: `qvm_top_fraction`, `qvm_sector_neutral`, `qvm_min_sector_size`, `qvm_margin_of_safety`. For today's top names as a `positions:` snippet to paste into a config:
+**QVM on point-in-time fundamentals (`qvm`):** quality, value and momentum ranked within sectors, rebalanced monthly. Fundamentals come from SEC EDGAR filings as they were known on each date (filing date plus a day; restatements do not leak backwards). Needs `EDGAR_IDENTITY="Your Name you@example.com"` in the environment — the SEC requires a contact on every request. Parameters: `qvm_top_fraction`, `qvm_sector_neutral`, `qvm_min_sector_size`, `qvm_margin_of_safety`. With `--universe sp500` only the index members on each date are ranked. `config/research-qvm.yaml` is a backtest-only config for it; start no earlier than mid-2011, when the SEC's machine-readable accounts cover the whole index. It did not beat buy-and-hold (see O2 in the strategy plan). For today's top names as a `positions:` snippet to paste into a config:
 
 ```bash
 uv run stock-analysis-evaluate qvm-watchlist --universe sp500 --top 20

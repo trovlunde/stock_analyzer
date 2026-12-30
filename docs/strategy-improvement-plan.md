@@ -191,7 +191,7 @@ Pooled model (`ml_pooled`, `config/research-pooled.yaml`), one untuned run with 
 - This run used `--no-kill-switch`. The first run with the config's risk limits tripped the kill switch on 2020-03-09 (a 6.7 % day) and bought nothing for the next six years; both runs are logged trials.
 - Survivorship bias is reduced, not gone: Yahoo has no prices for 45 of the 150 sampled names (mostly acquired or delisted companies), and coverage of members is 61–71 % before 2017.
 
-QVM (`qvm`) has not been run on real data: it needs `EDGAR_IDENTITY` set (open task O2).
+QVM (`qvm`) was first run on real data on 2026-12-30 and not adopted; see [O2](#o2-qvm-baseline-not-adopted-2026-12-30).
 
 **ML movement model**
 - [x] One pooled cross-sectional LightGBM model for the whole universe (`ai/cross_sectional/`, `ml_pooled` in the backtester), retrained walk-forward.
@@ -455,14 +455,49 @@ Still open: slippage is a flat 0.05 %. That is fine for liquid ETFs. For wide st
 - Paper results from before and after the change follow different rules. If the ETF portfolio was already running, start the O3 review period on the day the band went live.
 - `--set trend_entry_threshold=0 --set trend_exit_threshold=0` reproduces the config without the band.
 
+### O2: QVM baseline, not adopted (2026-12-30)
+
+`config/research-qvm.yaml`: S&P 500 members on each date, top 10 % by quality, value and momentum score, re-ranked monthly, equal-sized positions, after costs. The three variants and the rule for picking one (highest Sharpe) were fixed before the first run. All four runs are logged trials, made with `--no-kill-switch`.
+
+The tuning period starts in July 2011, not March 2007: the SEC's machine-readable accounts begin in 2009 for the largest companies and in 2011 for the rest.
+
+Tuning, 2011-07-01 to 2016-11-09:
+
+| | Within sectors (standard) | Across all sectors | Standard + margin of safety | Buy & hold (universe) | Buy & hold (SPY) |
+|---|---:|---:|---:|---:|---:|
+| CAGR | 9.18 % | 8.72 % | 10.47 % | 12.69 % | 11.62 % |
+| Sharpe (excess) | 0.75 | 0.69 | 0.85 | 0.82 | 0.79 |
+| Max drawdown | −15.29 % | −15.73 % | −15.05 % | −21.91 % | −18.37 % |
+| Trades | 1,158 | 1,062 | 1,112 | — | — |
+| Cost drag | 2.43 % | 2.23 % | 2.37 % | — | — |
+| Avg exposure | 78 % | 79 % | 78 % | — | — |
+| Resamples where Sharpe beats universe buy & hold | 27 % | 15 % | 60 % | — | — |
+
+Final check of the winner, run once, 2016-11-10 to 2026-11-09:
+
+| | Standard + margin of safety | Buy & hold (universe) | Buy & hold (SPY) |
+|---|---:|---:|---:|
+| CAGR | 8.90 % | 14.14 % | 15.11 % |
+| Sharpe (excess) | 0.47 | 0.68 | 0.73 |
+| Max drawdown | −33.49 % | −38.15 % | −33.72 % |
+| Trades | 2,354 | — | — |
+| Cost drag | 5.02 % | — | — |
+| Avg exposure | 83 % | — | — |
+| Resamples where Sharpe beats universe buy & hold | 1 % | — | — |
+
+- **Not adopted.** The small lead on the tuning period did not carry over. Average exposure of 83 % explains part of the lower return, but not the lower Sharpe ratio.
+- **For the text scores (O7), QVM is a weak baseline.** Beating it is not enough: a combined strategy must also beat buy-and-hold of its universe, as the success criterion in section 4 says.
+- **Fixed first: hindsight in the ranking.** With `--universe sp500`, `qvm` ranked every all-time member on every date, so it could buy companies before they joined the index. It now ranks only the members on each date.
+- Between 313 and 492 names were ranked each month, so thin SEC data is not the cause. About 30 % of the members in 2011 have no Yahoo prices (O6), which flatters both the strategy and buy-and-hold.
+- Sector neutrality uses each company's present-day sector.
+
 ### Next tasks, in order
 
-O1 (re-entry after a trailing stop) is closed: tested and not adopted, see the second round of Phase 2 results. O4 (no-trade band) is closed: adopted, see above.
+O1 (re-entry after a trailing stop) is closed: tested and not adopted, see the second round of Phase 2 results. O4 (no-trade band) is closed: adopted, see above. O2 (QVM baseline) is closed: not adopted, see above.
 
 | # | Task | Size | Notes |
 |---|---|---|---|
-| O2 | **The baseline the text scores must beat.** Run `qvm` in the backtester on a historical S&P 500 sample, with `EDGAR_IDENTITY="Name email"` set. Same protocol: compare variants on 2007–2016, final check on 2016–2026. | Medium (mostly download time) | Needs the owner's SEC contact identity. Results stay flattered until O6 is solved |
-| O7 | Start collecting with the [filing-score logger](#filing-score-logger-spec) (built 2026-12-28): set the credentials, check 30 filings by hand, then schedule it every evening. Logging only, no trading. | Small | Can run in parallel with O2. Start early: scores recorded before the outcome is known cannot be recreated later |
+| O7 | Start collecting with the [filing-score logger](#filing-score-logger-spec) (built 2026-12-28): set the credentials, check 30 filings by hand, then schedule it every evening. Logging only, no trading. | Small | Start early: scores recorded before the outcome is known cannot be recreated later |
 | O3 | Review the two paper portfolios after six and twelve months against SPY and their own universes, using the two benchmark sections of the daily report (SPY, and equal-weight buy-and-hold of the portfolio's own tickers since its first session). Both sides include dividends: since 2026-12-29 the paper simulator credits them, and catches up those it missed on positions still open. This is the only test period nothing has been tuned on. | Small, recurring | From 2026-11 |
 | O5 | Pooled model follow-ups. A neural net on the same features (Phase 3, 2026-12-29) did not rank better than LightGBM either. The learning-to-rank spike (Phase 3, 2026-11-12) did not replace the classifier: on the full index with a 20-session horizon, both have a rank IC at or below zero, and the ranker's return is a volatility tilt that a one-feature screen matches. What is left: a volatility-neutral target (forward return divided by volatility, or ranks within volatility buckets), and triple-barrier labels. The model is calibrated but has shown no ranking edge that survives costs. | Medium | `retrain-pooled` exists, but nothing reads the saved model |
 | O6 | Price history for delisted companies. Yahoo has none for about a third of past S&P 500 members, so survivorship bias remains before 2017 (61–71 % coverage). Needs another data source. | Medium | Data source to be found |
