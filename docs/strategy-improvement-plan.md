@@ -532,9 +532,27 @@ O1 (re-entry after a trailing stop) is closed: tested and not adopted, see the s
 |---|---|---|---|
 | O7 | Start collecting with the [filing-score logger](#filing-score-logger-spec) (built 2026-12-28): set the credentials, check 30 filings by hand, then schedule it every evening. Logging only, no trading. | Small | Start early: scores recorded before the outcome is known cannot be recreated later |
 | O3 | Review the two paper portfolios after six and twelve months against SPY and their own universes, using the two benchmark sections of the daily report (SPY, and equal-weight buy-and-hold of the portfolio's own tickers since its first session). Both sides include dividends: since 2026-12-29 the paper simulator credits them, and catches up those it missed on positions still open. This is the only test period nothing has been tuned on. | Small, recurring | From 2026-11 |
-| O6 | Price history for delisted companies. Yahoo has none for about a third of past S&P 500 members, so survivorship bias remains before 2017 (61–71 % coverage). Needs another data source. | Medium | Data source to be found |
+| O6 | Price history for delisted companies. Yahoo has none for about a third of past S&P 500 members, so survivorship bias remains before 2017 (61–71 % coverage). Source chosen 2026-12-30: Sharadar, see [the comparison](#sources-for-delisted-prices-o6) below. Not bought: wait until there is a new stock strategy to test, most likely filing scores (O7). | Medium | A stock strategy that needs it; $299 a year |
 
 After these: judge the text scores against QVM once there is enough live data, then meta-labeling on top of `trend_state`.
+
+### Sources for delisted prices (O6)
+
+Compared 2026-12-30. 191 stocks that were index members at some point since 2007 have no Yahoo prices. Coverage is measured by matching those against the vendors' public ticker lists (first and last price date, renamed tickers included). It compares listed date ranges, not the prices themselves.
+
+| | Sharadar | Tiingo | EODHD | Norgate Platinum |
+|---|---|---|---|---|
+| Covers the membership period, of 191 | 186 fully, 5 partly | 148 fully, 9 partly, 34 not | Not measured (needs an account) | Not measured |
+| History from | December 1997 | 1962 (vendor's claim) | 30+ years; no start date given for delisted stocks | 1990 |
+| Price, full history | $39 a month or $299 a year | $30 a month or $300 a year | $19.99 a month or $199 a year | $346.50 for 6 months or $630 a year |
+| Data after cancelling | Kept after an annual plan or 12 monthly payments, otherwise deleted within 30 days | Must be deleted | Not stated | Must be deleted |
+| Access | Web API and bulk files | Web API | Web API | Updater runs on Windows only |
+
+- **Choice: Sharadar.** In its own index history, every member had prices on each of ten dates checked, one every third year from 1999 to 2026. It also includes S&P 500 membership since 1998, which could replace the list rebuilt from Wikipedia, delisting reasons, and prices adjusted for splits and dividends.
+- **Licence limits.** Sharadar is for personal use, and hosted AI services may only be given limited excerpts, never full tables. Scripts on our own machine may process everything, so a coding agent must not print or read bulk data. Norgate does not allow personal AI accounts to be used with its data. Tiingo's free plan allows neither storing the data nor backtesting.
+- **Why not now.** QVM and the pooled model failed on data that survivorship bias most likely flatters, so better data is unlikely to rescue them, and the ETF portfolio does not need it.
+- Match on company and dates, not ticker alone: tickers are reused, and Sharadar adds a number to the older company's (`LSI` is Life Storage; the former index member LSI Corporation is `LSI1`).
+- Vendor pages: [Sharadar pricing](https://sharadar.com/pricing) and [terms](https://sharadar.com/terms), [Tiingo pricing](https://www.tiingo.com/about/pricing) and [terms](https://www.tiingo.com/tos), [EODHD pricing](https://eodhd.com/pricing) and [delisted data](https://eodhd.com/financial-apis/delisted-stock-companies-data), [Norgate packages](https://norgatedata.com/stockmarketpackages.php) and [FAQ](https://norgatedata.com/faq.php). Check prices and terms again before buying.
 
 ### Small fixes
 
