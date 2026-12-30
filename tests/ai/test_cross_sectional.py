@@ -25,9 +25,11 @@ from stock_analysis.ai.cross_sectional.features import (
     member_mask,
     wide_field,
 )
+from stock_analysis.ai.cross_sectional.labels import LABEL_SCHEMES
 from stock_analysis.ai.cross_sectional.model import (
     choose_threshold,
     evaluate_scores,
+    partial_rank_ic_by_date,
     query_sizes,
     relevance_grades,
     reliability_table,
@@ -615,3 +617,114 @@ def test_feature_score_provider_ranks_by_one_feature(dataset):
     assert high.idxmax() == low.idxmin()
     with pytest.raises(ValueError):
         FeatureScoreProvider(dataset, "nope")
+
+
+# --- volatility-neutral labels ----------------------------------------------
+
+NEUTRAL_SCHEMES = [scheme for scheme in LABEL_SCHEMES if scheme != "top_quantile"]
+
+
+def _two_speed_close(n_tickers=100, n_sessions=300, seed=3):
+    """Random walks: the first half of the tickers calm, the rest four times as volatile."""
+    rng = np.random.default_rng(seed)
+    scale = np.where(np.arange(n_tickers) < n_tickers // 2, 0.01, 0.04)
+    returns = rng.normal(0, 1, (n_sessions, n_tickers)) * scale
+    return pd.DataFrame(
+        50 * np.exp(np.cumsum(returns, axis=0)),
+        index=SESSIONS[:n_sessions],
+        columns=[f"T{i:03d}" for i in range(n_tickers)],
+    )
+
+
+def _positive_rates(close, scheme):
+    label = build_labels(close, close.notna(), 10, scheme=scheme)["label"].dropna()
+    volatile = label.index.get_level_values("ticker") >= "T050"
+    return label[~volatile].mean(), label[volatile].mean()
+
+
+def test_plain_label_favours_volatile_stocks():
+    calm, volatile = _positive_rates(_two_speed_close(), "top_quantile")
+    assert volatile > 3 * calm
+
+
+@pytest.mark.parametrize("scheme", NEUTRAL_SCHEMES)
+def test_neutral_labels_are_about_as_likely_for_calm_and_volatile_stocks(scheme):
+    calm, volatile = _positive_rates(_two_speed_close(), scheme)
+    assert 0.7 < volatile / calm < 1.4
+
+
+@pytest.mark.parametrize("scheme", NEUTRAL_SCHEMES)
+def test_neutral_labels_keep_plain_returns_and_use_only_the_label_window(scheme):
+    close = _two_speed_close(n_tickers=20, n_sessions=150)
+    members = close.notna()
+    labels = build_labels(close, members, 5, scheme=scheme)
+    plain = build_labels(close, members, 5)
+    pd.testing.assert_series_equal(labels["rel_return"], plain["rel_return"])
+
+    decided = close.index[100]
+    cut = build_labels(close.iloc[:106], members.iloc[:106], 5, scheme=scheme)
+    pd.testing.assert_series_equal(labels["label"].loc[decided], cut["label"].loc[decided])
+    assert labels["label"].loc[decided].notna().all()
+    assert labels["label"].loc[close.index[-1]].isna().all()  # window not complete
+    assert labels["label"].loc[close.index[30]].isna().all()  # too little history for volatility
+
+
+def test_triple_barrier_label_goes_to_the_barrier_reached_first():
+    # Flat alternating history gives every stock the same small volatility
+    n = 80
+    wiggle = np.where(np.arange(n) % 2 == 0, 100.0, 101.0)
+    close = pd.DataFrame({name: wiggle for name in "ABCDEF"}, index=SESSIONS[:n])
+    t = 70
+    start = close.iloc[t, 0]
+    after = close.index[t + 1:t + 6]
+    close.loc[after] = start
+    close.loc[after, "A"] = start * np.array([1.10, 0.80, 0.80, 0.80, 0.80])  # up, then down
+    close.loc[after, "B"] = start * np.array([0.90, 1.20, 1.20, 1.20, 1.20])  # down, then up
+
+    label = build_labels(close, close.notna(), 5, scheme="triple_barrier")["label"]
+    label = label.loc[close.index[t]]
+
+    assert label["A"] == 1.0
+    assert label["B"] == 0.0
+    assert (label[list("CDEF")] == 0.0).all()  # neither barrier
+
+
+def test_partial_rank_ic_removes_the_control():
+    rng = np.random.default_rng(0)
+    n = 4000
+    dates = np.repeat(np.arange(4), n // 4)
+    control = rng.normal(size=n)
+    skill = rng.normal(size=n)
+    realised = control + skill
+    only_control = partial_rank_ic_by_date(
+        control + 0.3 * rng.normal(size=n), realised, control, dates
+    )
+    skilled = partial_rank_ic_by_date(control + skill, realised, control, dates)
+
+    assert len(skilled) == 4
+    assert only_control.abs().mean() < 0.06
+    assert skilled.min() > 0.9
+    assert partial_rank_ic_by_date(control, realised, control, dates).isna().all()
+
+
+@pytest.mark.parametrize("scheme", LABEL_SCHEMES)
+def test_every_label_scheme_trains_and_is_named_in_the_report(scheme):
+    dataset = build_pooled_dataset(
+        _universe(), market=_market(), horizon=5, label_scheme=scheme
+    )
+    provider = PooledModelScoreProvider(dataset, _config(label_scheme=scheme))
+    for session in SESSIONS[600:603]:
+        assert provider.scores_on(session) is not None
+    text = "\n".join(pooled_report_sections(provider))
+    assert f"Label ({scheme})" in text
+    assert "volatility held constant" in text
+
+
+def test_label_scheme_is_validated():
+    close = _two_speed_close(n_tickers=5, n_sessions=80)
+    with pytest.raises(ValueError, match="label scheme"):
+        build_labels(close, close.notna(), 5, scheme="nope")
+    with pytest.raises(ValueError, match="label_scheme"):
+        PooledConfig(label_scheme="nope")
+    with pytest.raises(ValueError, match="lambdarank"):
+        PooledConfig(objective="lambdarank", label_scheme="vol_bucket")

@@ -51,6 +51,7 @@ from lightgbm import LGBMClassifier, LGBMRanker
 from sklearn.isotonic import IsotonicRegression
 
 from .features import feature_names
+from .labels import LABEL_SCHEMES
 from .neural import PooledNet, fit_pooled_net
 
 # Shallow, heavily regularised trees: the signal is weak and the rows of one
@@ -107,8 +108,17 @@ class PooledConfig:
     # "lightgbm" or "mlp" (small averaged neural net, binary objective only)
     model_type: str = "lightgbm"
     mlp_params: dict = field(default_factory=dict)
+    # Scheme the dataset's labels were built with (`labels.LABEL_SCHEMES`). The
+    # ranker grades plain forward returns and does not read the label.
+    label_scheme: str = "top_quantile"
 
     def __post_init__(self):
+        if self.label_scheme not in LABEL_SCHEMES:
+            raise ValueError(
+                f"label_scheme must be one of {LABEL_SCHEMES} (got {self.label_scheme!r})"
+            )
+        if self.is_ranker and self.label_scheme != "top_quantile":
+            raise ValueError("The 'lambdarank' objective does not use label_scheme")
         if self.objective not in OBJECTIVES:
             raise ValueError(f"objective must be one of {OBJECTIVES} (got {self.objective!r})")
         if self.model_type not in MODEL_TYPES:
@@ -255,6 +265,44 @@ def rank_ic_by_date(scores: pd.Series, realised: pd.Series, dates) -> pd.Series:
         return float(group["score"].corr(group["realised"]))
 
     return ranks.groupby("date")[["score", "realised"]].apply(correlation)
+
+
+def partial_rank_ic_by_date(scores, realised, control, dates) -> pd.Series:
+    """Rank IC per date with the rank of `control` held constant (partial
+    Spearman correlation).
+
+    With volatility as the control it answers: among equally volatile stocks,
+    did the higher-scored ones do better? NaN on a date where the score is
+    nothing but the control.
+    """
+    frame = pd.DataFrame(
+        {
+            "score": np.asarray(scores, dtype=float),
+            "realised": np.asarray(realised, dtype=float),
+            "control": np.asarray(control, dtype=float),
+        }
+    )
+    known = frame.notna().all(axis=1).to_numpy()
+    frame, dates = frame[known], np.asarray(dates)[known]
+    if frame.empty:
+        return pd.Series(dtype=float)
+    ranks = frame.groupby(dates).rank()
+    centred = ranks - ranks.groupby(dates).transform("mean")
+
+    def total(a: str, b: str) -> pd.Series:
+        return (centred[a] * centred[b]).groupby(dates).sum()
+
+    variance = {name: total(name, name) for name in frame.columns}
+
+    def correlation(a: str, b: str) -> pd.Series:
+        scale = np.sqrt(variance[a] * variance[b])
+        return total(a, b) / scale.where(scale > 0)
+
+    with_realised = correlation("score", "realised")
+    score_control = correlation("score", "control")
+    realised_control = correlation("realised", "control")
+    left = (1 - score_control**2) * (1 - realised_control**2)
+    return (with_realised - score_control * realised_control) / np.sqrt(left.where(left > 1e-9))
 
 
 def evaluate_scores(

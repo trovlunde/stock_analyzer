@@ -279,6 +279,39 @@ Backtest after costs, one seed each:
 - Not adopted, and not run on 2016–2026. The limit is what the price features contain, not the type of model, which supports spending the effort on fundamentals (O2) and text (O7).
 - The classifier's figures differ from the learning-to-rank table above (CAGR 9.62 % there): that run used the engine from before ended holdings were paid out and cash earned interest, and its Sharpe was not measured above the T-bill rate. The price data and member list may also have changed since.
 
+**Volatility-neutral labels (O5, 2026-12-30).** The plain label, "top fifth by forward return", rewards finding volatile stocks. `--set pooled_label=...` offers three labels that are about equally likely for calm and volatile stocks:
+
+- `vol_scaled`: top fifth by relative return divided by trailing 63-day volatility.
+- `vol_bucket`: top fifth by return within five groups of similar volatility.
+- `triple_barrier`: the relative return reaches +1 standard deviation (volatility over the horizon) before −1.
+
+Rules, written down before the first run: full S&P 500 history, 2007-03-01 to 2016-11-09, 20-session horizon, top 10, `--no-kill-switch`, LightGBM with unchanged settings, scores averaged over three seeds. Barrier width, bucket count and volatility window are not tuned. A label goes on to a single run on 2016–2026 only if (1) its rank IC with volatility held constant is above zero with a 98.3 % block-bootstrap interval (95 % shared over three tries), and (2) its backtest Sharpe after costs beats buy and hold of the members. If several pass, the one with the highest such rank IC goes on. If none does, 2016–2026 is not touched.
+
+Ranking skill, seed-averaged scores, prices cut off at 2016-11-09. The intervals are 98.3 % block-bootstrap intervals (60-session blocks):
+
+| | Plain label | `vol_scaled` | `vol_bucket` | `triple_barrier` |
+|---|---:|---:|---:|---:|
+| Rank IC, volatility held constant | −0.002 | −0.003 | −0.000 | −0.006 |
+| Its interval | −0.023 to 0.017 | −0.024 to 0.018 | −0.019 to 0.017 | −0.025 to 0.016 |
+| Rank IC | −0.008 | −0.010 | −0.004 | −0.014 |
+| Top 10 vs universe, per 20 sessions, before costs | 0.69 % | −0.10 % | 0.69 % | 0.14 % |
+| Volatility percentile of the top 10 | 91st | 44th | 74th | 39th |
+
+Backtest after costs, one seed each:
+
+| | Plain label | `vol_scaled` | `vol_bucket` | `triple_barrier` | Buy & hold (members) | SPY |
+|---|---:|---:|---:|---:|---:|---:|
+| CAGR | 10.92 % | 2.09 % | 8.29 % | 4.06 % | 8.43 % | 6.76 % |
+| Sharpe | 0.58 | 0.17 | 0.47 | 0.28 | 0.46 | 0.39 |
+| Max drawdown | −41.91 % | −44.76 % | −48.97 % | −48.38 % | −54.08 % | −55.19 % |
+| Turnover / cost drag | 20.6×/yr / 18.9 % | 25.1×/yr / 16.6 % | 25.5×/yr / 21.8 % | 20.3×/yr / 14.3 % | — | — |
+| Resamples where Sharpe beats members buy & hold | 71 % | 12 % | 55 % | 24 % | — | — |
+
+- **No label passes the first rule, so none is adopted and 2016–2026 was not touched.** `vol_bucket` narrowly beats buy and hold on Sharpe (0.47 against 0.46), but has no measurable ranking skill.
+- **The labels removed most of the volatility bet, and no skill showed up underneath.** The two that took the picks furthest from volatile stocks also have the two weakest backtests. `triple_barrier` overshoots: its label is somewhat more common among calm stocks (22 % in the calmest fifth, 15 % in the most volatile).
+- **A single backtest of this model is mostly noise.** With only the random seed changed, the plain label gives Sharpe 0.58, 0.55 and 0.38 (seeds 0, 1, 2; the last two were not written to the trial log). The same configuration gave 0.37 on 2026-12-29. The label code is not the cause: old and new code give identical plain labels. The price data had been downloaded again in between. The plain label's 0.58 is therefore not evidence of an edge, and the single-seed backtests of the ranker and the neural net above deserve the same caution.
+- Four approaches on the same price features (classifier, ranker, neural net, neutral labels) have now shown no ranking skill. Further work on this model needs new information, such as text (O7), not another label or model type.
+
 ### Role of LLMs
 
 Decided 2026-12-28: use an LLM as a source of features, not as the trader.
@@ -493,13 +526,12 @@ Final check of the winner, run once, 2016-11-10 to 2026-11-09:
 
 ### Next tasks, in order
 
-O1 (re-entry after a trailing stop) is closed: tested and not adopted, see the second round of Phase 2 results. O4 (no-trade band) is closed: adopted, see above. O2 (QVM baseline) is closed: not adopted, see above.
+O1 (re-entry after a trailing stop) is closed: tested and not adopted, see the second round of Phase 2 results. O4 (no-trade band) is closed: adopted, see above. O2 (QVM baseline) is closed: not adopted, see above. O5 (volatility-neutral labels) is closed: tested and not adopted, see Phase 3.
 
 | # | Task | Size | Notes |
 |---|---|---|---|
 | O7 | Start collecting with the [filing-score logger](#filing-score-logger-spec) (built 2026-12-28): set the credentials, check 30 filings by hand, then schedule it every evening. Logging only, no trading. | Small | Start early: scores recorded before the outcome is known cannot be recreated later |
 | O3 | Review the two paper portfolios after six and twelve months against SPY and their own universes, using the two benchmark sections of the daily report (SPY, and equal-weight buy-and-hold of the portfolio's own tickers since its first session). Both sides include dividends: since 2026-12-29 the paper simulator credits them, and catches up those it missed on positions still open. This is the only test period nothing has been tuned on. | Small, recurring | From 2026-11 |
-| O5 | Pooled model follow-ups. A neural net on the same features (Phase 3, 2026-12-29) did not rank better than LightGBM either. The learning-to-rank spike (Phase 3, 2026-11-12) did not replace the classifier: on the full index with a 20-session horizon, both have a rank IC at or below zero, and the ranker's return is a volatility tilt that a one-feature screen matches. What is left: a volatility-neutral target (forward return divided by volatility, or ranks within volatility buckets), and triple-barrier labels. The model is calibrated but has shown no ranking edge that survives costs. | Medium | `retrain-pooled` exists, but nothing reads the saved model |
 | O6 | Price history for delisted companies. Yahoo has none for about a third of past S&P 500 members, so survivorship bias remains before 2017 (61–71 % coverage). Needs another data source. | Medium | Data source to be found |
 
 After these: judge the text scores against QVM once there is enough live data, then meta-labeling on top of `trend_state`.

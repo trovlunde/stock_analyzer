@@ -14,6 +14,7 @@ import pandas as pd
 from .model import (
     PooledModelScoreProvider,
     brier_score,
+    partial_rank_ic_by_date,
     rank_ic_by_date,
     reliability_table,
     top_k_picks,
@@ -80,6 +81,35 @@ def yearly_rank_ic(predictions: pd.DataFrame, top_k: int) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+LABEL_DESCRIPTIONS = {
+    "top_quantile": "top quintile of {horizon}-session forward return among the date's "
+    "universe members",
+    "vol_scaled": "top quintile of {horizon}-session relative return divided by trailing "
+    "volatility, among the date's universe members",
+    "vol_bucket": "top quintile of {horizon}-session forward return among the date's members "
+    "of similar trailing volatility",
+    "triple_barrier": "relative return reaches its upper volatility-scaled barrier before the "
+    "lower one within {horizon} sessions",
+}
+
+
+def volatility_neutral_rank_ic(
+    provider: PooledModelScoreProvider, predictions: pd.DataFrame
+) -> pd.Series:
+    """Rank IC per date with the stock's volatility rank (`vol_63`) held constant."""
+    dataset = provider.dataset
+    if "vol_63" not in dataset.features or predictions.empty:
+        return pd.Series(dtype=float)
+    column = dataset.X[:, dataset.features.index("vol_63")]
+    volatility = pd.Series(column, index=dataset.index).reindex(predictions.index)
+    return partial_rank_ic_by_date(
+        predictions["score"],
+        predictions["rel_return"],
+        volatility,
+        predictions.index.get_level_values("date"),
+    ).dropna()
+
+
 TILT_FEATURES = ("vol_63", "beta_126", "mom_12_1", "dist_52w_high")
 
 
@@ -133,8 +163,9 @@ def pooled_report_sections(provider: PooledModelScoreProvider) -> list[str]:
     else:
         kind = "neural net (average of several small MLPs)" if is_net else "LightGBM model"
         label_line = (
-            f"- Label: top quintile of {config.horizon}-session forward return among the "
-            f"date's universe members; one {kind} for all tickers"
+            f"- Label ({config.label_scheme}): "
+            f"{LABEL_DESCRIPTIONS[config.label_scheme].format(horizon=config.horizon)}; "
+            f"one {kind} for all tickers"
         )
         held_out = "held out for calibration and the threshold"
     lines += [
@@ -179,6 +210,14 @@ def pooled_report_sections(provider: PooledModelScoreProvider) -> list[str]:
             f"| {row.year} | {row.days} | {_fmt(row.rank_ic)} | {_fmt(row.t_stat, '.1f')} | "
             f"{_fmt(row.top_k_rel_return, '.2%')} |"
         )
+
+    neutral = volatility_neutral_rank_ic(provider, predictions)
+    if len(neutral):
+        lines += [
+            "",
+            f"Rank IC with 63-day volatility held constant: {neutral.mean():.4f} over "
+            f"{len(neutral)} days.",
+        ]
 
     tilts = pick_tilts(provider, config.top_k)
     if not tilts.empty:
