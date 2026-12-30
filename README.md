@@ -336,12 +336,19 @@ uv run stock-analysis-risk reconcile --accept-broker-truth
 uv run stock-analysis-risk clear --reason "why it is safe to resume"
 ```
 
+When the trader runs in Docker it has its own database, so run these inside its container. Without `docker compose exec trader` they look at the local database and miss the real state:
+
+```bash
+docker compose exec trader uv run stock-analysis-risk status
+docker compose exec trader uv run stock-analysis-risk --config config/portfolio-etf-trend.yaml status
+```
+
 **Live trading:** off by default and refused unless every check in `stock_analysis/trading/live_gate.py` passes: `BROKER_MODE=alpaca`, `LIVE_TRADING_ENABLED=true`, `LIVE_TRADING_CONFIRM` set to the exact confirmation phrase, `ALPACA_PAPER=false`, both risk limits configured, kill switch clear, 20 consecutive clean runs, and `LIVE_MAX_NOTIONAL_PER_ORDER` / `LIVE_MAX_PORTFOLIO_NOTIONAL` set. The first live run is read-only (reconcile and report, no orders).
 
 **Email alerts:** optional. Set `SMTP_HOST` and `SMTP_TO` (plus `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM`, `SMTP_USE_TLS` as needed) to receive the daily summary and failure / kill-switch alerts.
 
 **Outputs:**
-- State: `data/stock_analysis.db` (`paper_*` tables)
+- State: `data/stock_analysis.db` (`paper_*` tables), or `data/trader.db` when the trader runs in Docker. Do not open `trader.db` from the host while the container runs: SQLite can corrupt a file that Windows and a container use at the same time. The reports below are safe to read
 - Report: `data/reports/YYYY-MM-DD-<portfolio name>.md` — includes the portfolio's return since its first session next to buy-and-hold of SPY (change the ticker with `defaults.benchmark` in the config; an empty value turns it off), and next to equal-weight buy-and-hold of the portfolio's own enabled tickers from that session — the fair yardstick for a portfolio that picks from a fixed universe. Tickers without a price on the first date are listed as left out
 - Dividends and splits: the paper simulator credits dividends to cash (gross, on the ex-date) and restates share counts for splits, since the benchmark prices include both. Each one is recorded in `paper_corporate_actions` and applied once. A real broker books these itself
 
@@ -356,7 +363,7 @@ docker compose up --build
 Starts two services from the same image:
 
 - `stock-analysis` — the Flask API at `http://localhost:5000`. Published on loopback only (the API has no auth); reach it remotely via an SSH tunnel or VPN.
-- `trader` — the `stock-analysis-trader` scheduler for both paper portfolios (`config/portfolio.yaml` and `config/portfolio-etf-trend.yaml`). Reads `.env`, mounts `./config`, `./data` and `./models`.
+- `trader` — the `stock-analysis-trader` scheduler for both paper portfolios (`config/portfolio.yaml` and `config/portfolio-etf-trend.yaml`). Reads `.env`, mounts `./config`, `./data` and `./models`. Its state is in `data/trader.db`, separate from the database that the API and local commands use. **Back it up** with the container stopped: paper-trading history cannot be recreated.
 
 ### Optional: activate the virtualenv
 
