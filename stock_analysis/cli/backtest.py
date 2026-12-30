@@ -136,7 +136,12 @@ POOLED_ML = "ml_pooled"
 POOLED_CONTEXT_TICKERS = ("SPY", "^VIX", "^TNX")
 
 
-def _pooled_dataset(context: StrategyBuildContext, horizon: int, history_sessions: int):
+def _pooled_dataset(
+    context: StrategyBuildContext,
+    horizon: int,
+    history_sessions: int,
+    label_scheme: str = "top_quantile",
+):
     """Feature panel and labels for the backtest universe, starting
     `history_sessions` before the first decision (rows older than that are
     never used)."""
@@ -159,6 +164,7 @@ def _pooled_dataset(context: StrategyBuildContext, horizon: int, history_session
         membership=context.extras.get("membership"),
         horizon=horizon,
         start=start,
+        label_scheme=label_scheme,
     )
 
 
@@ -212,6 +218,8 @@ def _build_ml_pooled(context: StrategyBuildContext) -> SignalStrategy:
     `pooled_relevance_grades` (5, lambdarank only), `pooled_lgbm_params` (a
     mapping merged over the LightGBM defaults), `pooled_model` (`lightgbm`, or
     `mlp` for a small averaged neural net, binary objective only),
+    `pooled_label` (what the classifier learns to find: `top_quantile`,
+    `vol_scaled`, `vol_bucket` or `triple_barrier`; see `labels.build_labels`),
     `pooled_mlp_params` (a mapping merged over the net's defaults; `members` is
     the number of nets averaged).
     """
@@ -248,9 +256,12 @@ def _build_ml_pooled(context: StrategyBuildContext) -> SignalStrategy:
         lgbm_params=dict(params.get("pooled_lgbm_params") or {}),
         model_type=str(params.get("pooled_model", "lightgbm")),
         mlp_params=dict(params.get("pooled_mlp_params") or {}),
+        label_scheme=str(params.get("pooled_label", "top_quantile")),
     )
 
-    dataset = _pooled_dataset(context, config.horizon, config.train_sessions)
+    dataset = _pooled_dataset(
+        context, config.horizon, config.train_sessions, config.label_scheme
+    )
     provider = PooledModelScoreProvider(dataset, config)
     context.extras["pooled_provider"] = provider
     context.extras.setdefault("report_sections", []).append(
