@@ -156,7 +156,7 @@ Probability of backtest overfitting over the five: 1 %, so the order is stable w
 Reading the numbers:
 - **The config as is (V0) passed a real out-of-sample test.** It was chosen on 2016–2026; on 2007–2016, which it never saw, it beat buy-and-hold of its universe (Sharpe 0.64 against 0.48, in 70 % of resamples) with a drawdown of −12 % against −41 %. Together with 2016–2026 (a tie on Sharpe, half the drawdown) this is the best evidence in this document. The paper portfolio keeps this config.
 - **HRP did not carry over.** On 2007–2016 it won by holding mostly bonds during a bond bull market (3 % volatility). On 2016–2026 it lost to buy-and-hold. Not adopted.
-- **The no-trade band halves trading and cost** for about the same result. A cheap improvement, but too small to separate from noise; it is not switched on in the paper config.
+- **The no-trade band halves trading and cost** for about the same result. A cheap improvement, but too small to separate from noise. Switched on in the paper config on 2026-12-30 after a check on 2016–2026 (O4, below).
 - **The trailing stops as built hurt badly** (cost drag 12–13 %). The stop level trails the highest close of the last 63 sessions regardless of entry, and re-entry is allowed as soon as the price is back above it, so a state-based BUY buys straight back and is stopped out again. A stricter re-entry rule was tested and not adopted (O1, below). Stops are opt-in; nothing live uses them.
 
 **O1: stricter re-entry after a trailing stop (tested, not adopted, 2026-12-29).** The prototype adds a second, higher price level that must be reached before buying: `high − fraction × (high − stop)`, where `high` is the highest close of the last 63 sessions. A fraction of 1 is the current rule; 0 requires a new 63-session closing high. ETF trend portfolio, ATR stop, 2007-03-01 to 2016-11-09, run under the new rules (cash interest, Sharpe above the T-bill rate), so these numbers cannot be compared with the table above. The runs were made with `--no-log`.
@@ -397,7 +397,7 @@ Success criterion throughout: a strategy is promoted to the paper portfolio only
 
 ## 5. Open tasks
 
-Status on 2026-12-29: Phases 0–2 are done; every checkbox in section 3 is ticked. Results are in the Phase 1 and Phase 2 sections. What is left is listed here in the order it should be picked up. Tooling work (visualisation clean-up, Polars spike) is tracked separately in [issues/README.md](./issues/README.md).
+Status on 2026-12-30: Phases 0–2 are done; every checkbox in section 3 is ticked. Results are in the Phase 1 and Phase 2 sections. What is left is listed here in the order it should be picked up. Tooling work (visualisation clean-up, Polars spike) is tracked separately in [issues/README.md](./issues/README.md).
 
 ### Backtester check (2026-12-28)
 
@@ -438,16 +438,32 @@ Still open: slippage is a flat 0.05 %. That is fine for liquid ETFs. For wide st
 | D2 | Run the ETF trend portfolio in paper trading? | Yes: the `trader` service runs `config/portfolio.yaml` and `config/portfolio-etf-trend.yaml` side by side. |
 | D3 | Which period is the untouched test period? | Variants are compared on 2007-03-01 to 2016-11-09; only the winner is run once on 2016-11-10 to 2026-11-09. Both periods have now been used; the next clean test is paper trading from November 2026 on. |
 
+### O4: no-trade band adopted (2026-12-30)
+
+`config/portfolio-etf-trend.yaml` now uses `trend_entry_threshold: 0.02` and `trend_exit_threshold: -0.02`. Check on 2016-11-10 to 2026-11-09 with the current backtester, both runs logged:
+
+| | No band | ±2 % band | Buy & hold (universe) |
+|---|---:|---:|---:|
+| CAGR | 7.37 % | 7.58 % | 11.59 % |
+| Sharpe (excess) | 0.62 | 0.65 | 0.67 |
+| Max drawdown | −10.87 % | −10.42 % | −28.45 % |
+| Trades | 880 | 373 | — |
+| Cost drag | 4.49 % | 1.75 % | — |
+
+- The reason to adopt it is cost, not return: 58 % fewer trades here and 51 % fewer on 2007–2016, so the result depends less on the assumed slippage. The difference in return is too small to separate from luck.
+- It does not change the conclusion above: the strategy still trails buy-and-hold of its universe on return, and its advantage is the smaller drawdown.
+- Paper results from before and after the change follow different rules. If the ETF portfolio was already running, start the O3 review period on the day the band went live.
+- `--set trend_entry_threshold=0 --set trend_exit_threshold=0` reproduces the config without the band.
+
 ### Next tasks, in order
 
-O1 (re-entry after a trailing stop) is closed: tested and not adopted, see the second round of Phase 2 results.
+O1 (re-entry after a trailing stop) is closed: tested and not adopted, see the second round of Phase 2 results. O4 (no-trade band) is closed: adopted, see above.
 
 | # | Task | Size | Notes |
 |---|---|---|---|
 | O2 | **The baseline the text scores must beat.** Run `qvm` in the backtester on a historical S&P 500 sample, with `EDGAR_IDENTITY="Name email"` set. Same protocol: compare variants on 2007–2016, final check on 2016–2026. | Medium (mostly download time) | Needs the owner's SEC contact identity. Results stay flattered until O6 is solved |
 | O7 | Start collecting with the [filing-score logger](#filing-score-logger-spec) (built 2026-12-28): set the credentials, check 30 filings by hand, then schedule it every evening. Logging only, no trading. | Small | Can run in parallel with O2. Start early: scores recorded before the outcome is known cannot be recreated later |
 | O3 | Review the two paper portfolios after six and twelve months against SPY and their own universes, using the two benchmark sections of the daily report (SPY, and equal-weight buy-and-hold of the portfolio's own tickers since its first session). Both sides include dividends: since 2026-12-29 the paper simulator credits them, and catches up those it missed on positions still open. This is the only test period nothing has been tuned on. | Small, recurring | From 2026-11 |
-| O4 | Decide whether to keep the no-trade band (`trend_entry_threshold: 0.02`, `trend_exit_threshold: -0.02`) in the ETF config: half the trades and cost for the same result on 2007–2016. Not yet run on 2016–2026. | Small | |
 | O5 | Pooled model follow-ups. A neural net on the same features (Phase 3, 2026-12-29) did not rank better than LightGBM either. The learning-to-rank spike (Phase 3, 2026-11-12) did not replace the classifier: on the full index with a 20-session horizon, both have a rank IC at or below zero, and the ranker's return is a volatility tilt that a one-feature screen matches. What is left: a volatility-neutral target (forward return divided by volatility, or ranks within volatility buckets), and triple-barrier labels. The model is calibrated but has shown no ranking edge that survives costs. | Medium | `retrain-pooled` exists, but nothing reads the saved model |
 | O6 | Price history for delisted companies. Yahoo has none for about a third of past S&P 500 members, so survivorship bias remains before 2017 (61–71 % coverage). Needs another data source. | Medium | Data source to be found |
 
