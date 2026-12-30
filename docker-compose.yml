@@ -44,7 +44,9 @@ services:
     env_file:
       - .env
     environment:
-      - DATABASE_URL=sqlite:////app/data/stock_analysis.db
+      # A file of its own: SQLite in WAL mode can be corrupted when Windows and a
+      # container have the same file open. Do not open this one from the host.
+      - DATABASE_URL=sqlite:////app/data/trader.db
     restart: unless-stopped
     stop_grace_period: 2m
     healthcheck:
