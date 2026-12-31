@@ -2,11 +2,15 @@
 
 Assessment of the investing strategies in this repo (November 2026) and a phased plan for improving them and adding modern approaches. Companion to [stack-improvement-plan.md](./stack-improvement-plan.md), which covers tooling; this document covers *what we trade and how we know it works*.
 
-**Bottom line:** the execution side (paper broker, next-open fills, kill switch, cost model) is in better shape than the research side. The strategies themselves are single-ticker technical signals with weak or leaky evidence behind them. The highest-value work is not a fancier model — it is (1) fixing the validity problems below, (2) building one honest backtester that shares code with the daily job, and (3) moving from "predict tomorrow's direction for one ticker" to cross-sectional ranking and portfolio-level risk sizing.
+For a summary of every strategy and its result, see [strategy-results.md](./strategy-results.md). For what to try next, see [strategy-roadmap.md](./strategy-roadmap.md). This document keeps the reasoning, test rules and full tables.
+
+**Bottom line in November 2026, before the work below:** the execution side (paper broker, next-open fills, kill switch, cost model) is in better shape than the research side. The strategies themselves are single-ticker technical signals with weak or leaky evidence behind them. The highest-value work is not a fancier model — it is (1) fixing the validity problems below, (2) building one honest backtester that shares code with the daily job, and (3) moving from "predict tomorrow's direction for one ticker" to cross-sectional ranking and portfolio-level risk sizing.
 
 ---
 
-## 1. What we have today
+## 1. Starting point (early November 2026)
+
+This section and section 2 describe the repo before Phase 0 and are kept as background. Current status is in [strategy-results.md](./strategy-results.md).
 
 | Strategy / tool | Where | Status | Wired into daily job? |
 |---|---|---|---|
@@ -115,7 +119,7 @@ Reading the numbers: neither strategy beats holding its own universe on risk-adj
 - [x] Time-series momentum (average of 3/6/12-month returns) with the price above its own 200-day average for entry, plus an optional market-regime filter (`regime_filter`: no new BUYs while SPY is below its 200-day average). Evaluated on 20 ETFs — results below.
 - [x] Trailing stops: `portfolio.stop_type: atr_trailing | pct_trailing`; the stop level also blocks re-entry. A no-trade band for `trend_state` (`trend_entry_threshold` / `trend_exit_threshold`).
 
-**Phase 2 results — trend following on the ETF universe (2026-11-10).** `config/portfolio-etf-trend.yaml`: 20 ETFs (US equity and sectors, international, bonds, gold, commodities, property), 2016-11-10 to 2026-11-09, $100,000, fills at next Open, $1 commission + 0.05 % slippage. All four runs are logged trials.
+**Phase 2 results — trend following on the ETF universe (2026-11-10).** `config/portfolio-etf-trend.yaml`: 20 ETFs (US equity and sectors, international, bonds, gold, commodities, property), 2016-11-10 to 2026-11-09, $100,000, fills at next Open, $1 commission + 0.05 % slippage. The four runs are missing from the current trial log (checked 2026-12-30), so the tries counted in later reports leave them out.
 
 | | A: MA cross 20/50, fixed 5 % | B: `trend_state`, fixed 5 % | C: `trend_state`, vol-target | D: C + regime filter | Buy & hold (universe) | Buy & hold (SPY) |
 |---|---:|---:|---:|---:|---:|---:|
@@ -224,14 +228,14 @@ Ordered by expected value for a hobby-scale, daily-bar, free-data setup. Each is
 |---|---|---|---|
 | ~~**Cross-sectional learning-to-rank**~~ | LightGBM `lambdarank` ranking stocks per date; trade top-k | Spiked 2026-11-12, see below: a volatility bet, not adopted | Needs a universe of 100+ names |
 | **LLM text signals** (next spike) | An LLM reads 10-K/10-Q changes and 8-Ks and returns fixed scores; the scores are features next to QVM | The only item here that adds information not already in prices; EDGAR adapter exists; filings are free and timestamped | The model may already know what happened next, so only filings after its training cutoff count as evidence. Spec: [Filing-score logger](#filing-score-logger-spec) |
-| **Meta-labeling** | Keep a simple primary signal (trend/QVM); a second model predicts whether *that signal's* trade will pay off and sizes accordingly | Reuses existing signals; easier problem than raw direction | Needs enough primary-signal trades to train on |
+| **Meta-labeling** | Keep a simple primary signal (trend/QVM); a second model predicts whether *that signal's* trade will pay off and sizes accordingly | Reuses existing signals; easier problem than raw direction | Needs enough primary-signal trades to train on. The ETF portfolio makes too few, see the [roadmap](./strategy-roadmap.md#not-now) |
 | **Regime detection** | Hidden Markov model or simple vol/trend states to scale exposure | statsmodels already present in `diagnostics/`; improves drawdown more than return | Keep it to 2–3 states; easy to over-fit |
 | **Post-earnings drift and revisions** | Earnings surprise, guidance and estimate-revision signals | Well-documented anomaly; EDGAR 8-K dates are free | Consensus-estimate history is limited on free sources |
 | **Additional factor sleeves** | Low-volatility / betting-against-beta, short-term reversal, 52-week-high | Cheap to add once the ranking backtester exists; diversify momentum | Reversal is turnover-heavy; cost-sensitive |
 | **Pairs / statistical arbitrage** | Cointegration-based spread trading | Stationarity helpers already exist | Needs shorting; current portfolio is long-only |
 | **Conformal prediction** | Distribution-free prediction intervals; trade only when the interval excludes zero | Principled replacement for the hand-set confidence threshold | Coverage guarantees weaken under regime shift |
 | **Time-series foundation models** | Pretrained forecasters (Chronos, TimesFM, etc.) zero-shot on returns or volatility | Low effort to benchmark | Evidence for return forecasting is weak; volatility forecasting is the more promising use |
-| **Oslo Børs factor strategies** | Run QVM/momentum on Norwegian equities | Titlon provides academic-quality Norwegian price and factor data; `oslo_tickers.py` exists | Liquidity and spreads are much worse than US large-cap |
+| **Oslo Børs factor strategies** | Run QVM/momentum on Norwegian equities | `oslo_tickers.py` exists | Titlon's price data is open only to member institutions. Liquidity and spreads are much worse than US large-cap |
 
 **Learning-to-rank spike (2026-11-12).** `--set pooled_objective=lambdarank` trains an `LGBMRanker` on the pooled model's features, with each date as one query and five forward-return quantile grades as relevance. It has no calibration and no threshold. As a control, `--strategies feature_rank --set rank_feature=vol_63` holds the ten most volatile members with no model. All runs use the full S&P 500 history (884 all-time members, 64–82 % with Yahoo prices), 2007-03-01 to 2016-11-09, 20-session horizon, top 10, `--no-kill-switch`:
 
@@ -422,7 +426,7 @@ Run it once each evening from the scheduler of choice, as a process separate fro
 3. Re-evaluate the current MA and ML strategies in the new engine — this sets the baseline and may show the current ML signal has no edge.
 4. Phase 2: state-based trend + vol-targeted sizing + wider universe (largest practical improvement to the paper portfolio).
 5. Phase 2: pooled cross-sectional model and point-in-time QVM.
-6. Phase 3 spikes, one at a time. Learning-to-rank is done (not adopted). Next: LLM text signals on top of QVM, then meta-labeling.
+6. Phase 3 spikes, one at a time. Learning-to-rank is done (not adopted). What comes next, new markets included, is in [strategy-roadmap.md](./strategy-roadmap.md).
 
 Success criterion throughout: a strategy is promoted to the paper portfolio only if it beats buy-and-hold of its own universe on risk-adjusted return, net of costs, on a test period that was not used to choose it.
 
@@ -469,7 +473,7 @@ Still open: slippage is a flat 0.05 %. That is fine for liquid ETFs. For wide st
 |---|---|---|
 | D1 | Keep `ml_movement` in `config/portfolio.yaml`? | Taken out: no edge in the walk-forward backtest, and the only saved models predate the label fix. |
 | D2 | Run the ETF trend portfolio in paper trading? | Yes: the `trader` service runs `config/portfolio.yaml` and `config/portfolio-etf-trend.yaml` side by side. |
-| D3 | Which period is the untouched test period? | Variants are compared on 2007-03-01 to 2016-11-09; only the winner is run once on 2016-11-10 to 2026-11-09. Both periods have now been used; the next clean test is paper trading from November 2026 on. |
+| D3 | Which period is the untouched test period? | Variants are compared on 2007-03-01 to 2016-11-09; only the winner is run once on 2016-11-10 to 2026-11-09. Both periods have now been used; the next clean test is paper trading, where the first paper-mode reports are dated 2026-12-30. |
 
 ### O4: no-trade band adopted (2026-12-30)
 
@@ -531,10 +535,10 @@ O1 (re-entry after a trailing stop) is closed: tested and not adopted, see the s
 | # | Task | Size | Notes |
 |---|---|---|---|
 | O7 | Start collecting with the [filing-score logger](#filing-score-logger-spec) (built 2026-12-28): set the credentials, check 30 filings by hand, then schedule it every evening. Logging only, no trading. | Small | Start early: scores recorded before the outcome is known cannot be recreated later |
-| O3 | Review the two paper portfolios after six and twelve months against SPY and their own universes, using the two benchmark sections of the daily report (SPY, and equal-weight buy-and-hold of the portfolio's own tickers since its first session). Both sides include dividends: since 2026-12-29 the paper simulator credits them, and catches up those it missed on positions still open. This is the only test period nothing has been tuned on. | Small, recurring | From 2026-11 |
+| O3 | Review the two paper portfolios after six and twelve months against SPY and their own universes, using the two benchmark sections of the daily report (SPY, and equal-weight buy-and-hold of the portfolio's own tickers since its first session). Both sides include dividends: since 2026-12-29 the paper simulator credits them, and catches up those it missed on positions still open. This is the only test period nothing has been tuned on. | Small, recurring | From 2026-12-30, the date of the first paper-mode reports |
 | O6 | Price history for delisted companies. Yahoo has none for about a third of past S&P 500 members, so survivorship bias remains before 2017 (61–71 % coverage). Source chosen 2026-12-30: Sharadar, see [the comparison](#sources-for-delisted-prices-o6) below. Not bought: wait until there is a new stock strategy to test, most likely filing scores (O7). | Medium | A stock strategy that needs it; $299 a year |
 
-After these: judge the text scores against QVM once there is enough live data, then meta-labeling on top of `trend_state`.
+The order of these tasks relative to new strategies and markets is in [strategy-roadmap.md](./strategy-roadmap.md).
 
 ### Sources for delisted prices (O6)
 
