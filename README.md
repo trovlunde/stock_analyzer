@@ -16,6 +16,9 @@ After changing `pyproject.toml` dependencies, run `uv sync` again.
 
 ### Project plans
 
+- [Strategy results](docs/strategy-results.md) — every strategy and model built or tested, with its result
+- [Strategy roadmap](docs/strategy-roadmap.md) — which strategies and markets to try next
+- [Strategy improvement plan](docs/strategy-improvement-plan.md) — test rules, full result tables, open tasks
 - [Trader container readiness](tasks/trader-container-readiness.md) — coding tasks before the `trader` service runs unattended
 - [Architecture](docs/architecture.md) — entry surfaces, layers, import boundaries
 - [GitHub issues #1–#13](docs/issues/README.md) — stack tooling epic and child tasks (status per issue)

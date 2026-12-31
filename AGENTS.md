@@ -8,12 +8,15 @@ Guidance for human developers and autonomous agents (Ralph, Cursor, Claude Code)
 |------|---------|
 | `stock_analysis/` | Main Python package |
 | `tests/` | pytest suite (`uv run pytest`) |
+| `stock_analysis/backtest/` | Backtest engine, metrics, benchmarks, trial log |
+| `stock_analysis/factors/` | QVM factors and ranking strategy |
+| `stock_analysis/ai/` | ML models, fundamentals, valuation, LLM filing scores |
 | `stock_analysis/research/` | Interactive CLI and exploratory analysis |
 | `stock_analysis/web/` | Flask API and templates |
 | `stock_analysis/trading/` | Signals, brokers (paper simulator, Alpaca), risk, live gate |
 | `stock_analysis/jobs/` | Daily trading job and its scheduler |
 | `stock_analysis/notifications/` | Email alerts |
-| `config/` | Runtime YAML (`portfolio.yaml`) |
+| `config/` | Paper portfolios (`portfolio*.yaml`) and backtest-only configs (`research-*.yaml`) |
 | `docs/` | PRDs, improvement plans, ADRs ([architecture.md](docs/architecture.md)) |
 | `scripts/finviz/` | Finviz scrape script (outputs to `finviz_recs/`) |
 | `scripts/ralph/` | [Ralph](https://github.com/snarktank/ralph) loop — working `prd.json` / `progress.txt` are gitignored; completed runs snapshotted under `archive/` (committed) |
@@ -25,6 +28,7 @@ Guidance for human developers and autonomous agents (Ralph, Cursor, Claude Code)
 uv sync
 uv run pytest
 uv run stock-analysis-evaluate compare --ticker ^GSPC --holdout-months 12
+uv run stock-analysis-evaluate backtest --config config/portfolio-etf-trend.yaml
 uv run python -m stock_analysis.jobs.daily --dry-run
 ```
 
@@ -34,6 +38,7 @@ uv run python -m stock_analysis.jobs.daily --dry-run
 - Temporal holdout for classifier evaluation (train past, test recent)
 - SQLite `CacheStore` with namespaced keys for cached fundamentals/market data
 - Paper trading: daily job, `SignalStrategy` registry — do not break `DecisionResult` / `FillResult` contracts
+- **Record every strategy result** — a backtest or model evaluation that is used for a decision gets a row in [docs/strategy-results.md](docs/strategy-results.md) in the same PR, also when it fails. Check that page and [docs/strategy-roadmap.md](docs/strategy-roadmap.md) before proposing a new strategy
 - **Diagnostics are opt-in** — `stock_analysis/diagnostics/` (statsmodels-based stationarity/regression helpers) is never imported by `jobs/daily.py`, `web/app.py`, or paper-trading modules; researchers call it explicitly
 
 ## Ralph workflow

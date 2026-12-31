@@ -13,6 +13,7 @@ Single-repo modular monolith: one Python package (`stock_analysis/`) with severa
 | Risk CLI | `stock-analysis-risk` (`cli.risk`) | Inspect/clear the kill switch, reconcile local state against the broker |
 | ML evaluation | `stock-analysis-evaluate` CLI | Temporal holdout classifier comparison |
 | Strategy backtest | `stock-analysis-evaluate backtest` (`cli.backtest`) | Replays a portfolio config over history with the daily job's rules; report against buy-and-hold |
+| Other research commands | `stock-analysis-evaluate retrain-pooled`, `qvm-watchlist`, `score-filings` | Retrain the pooled model, list today's top QVM names, log LLM scores of SEC filings |
 | Research scripts | `stock_analysis.ai.*` modules | Notebooks-style ML and valuation experiments |
 
 ## Layer diagram
@@ -79,7 +80,7 @@ flowchart TB
 | `stock_analysis/ai/` | ML models, classifiers, valuation; `ai/cross_sectional/` holds the pooled model, LightGBM or a small neural net (features, labels, walk-forward fitting, calibration, champion/challenger); `ai/fundamentals/point_in_time.py` holds EDGAR fundamentals as known on a date |
 | `stock_analysis/market_data/index_membership.py` | Historical S&P 500 members rebuilt from the Wikipedia change log |
 | `stock_analysis/diagnostics/` | Opt-in time-series diagnostics (statsmodels) |
-| `config/` | Runtime YAML (e.g. `portfolio.yaml`) |
+| `config/` | Paper portfolios (`portfolio*.yaml`) and backtest-only configs (`research-*.yaml`) |
 | `scripts/ralph/` | Agent loop tooling (not runtime) |
 | `scripts/finviz/` | Finviz scrape script (outputs to `finviz_recs/`) |
 | `finviz_recs/` | Local scrape data (gitignored JSON) |
@@ -98,4 +99,4 @@ When adding features, put data fetching in `fundamentals/` and valuation logic i
 
 Agent infrastructure (`.agents/`, `scripts/ralph/`, `skills-lock.json`) lives in the repo for Ralph/Cursor workflows but is not part of the runtime product.
 
-See also [AGENTS.md](../AGENTS.md) and [stack-improvement-plan.md](stack-improvement-plan.md).
+See also [strategy-results.md](strategy-results.md), [AGENTS.md](../AGENTS.md) and [stack-improvement-plan.md](stack-improvement-plan.md).
